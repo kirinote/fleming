@@ -524,9 +524,9 @@ Two-terminal-style BJTs, MOSFETs, and FETs accept `length`, `shift`, `theta`, `t
 | Type | Extra arguments | Terminals / notes |
 |---|---|---|
 | `SwitchSpdt2` | `contacts=True/False`, `action="open"/"close"` | SPDT switch with throws above and below. `a`, `b`, `c` terminals. Standalone symbol with no leads. `length`, `shift`, `to`, `tox`, `toy`, and `endpoints` are errors |
-| `BjtNpn2` | — | `collector`, `emitter`, `base`. Two-terminal-style NPN |
-| `BjtPnp2` | — | `collector`, `emitter`, `base`. Two-terminal-style PNP |
-| `BjtPnp2c2` | — | `collector`, `emitter`, `base`, `C2`. Two-terminal-style PNP with two collectors |
+| `BjtNpn2` | `circle=True/False` | `collector`, `emitter`, `base`. Two-terminal-style NPN |
+| `BjtPnp2` | `circle=True/False` | `collector`, `emitter`, `base`. Two-terminal-style PNP |
+| `BjtPnp2c2` | `circle=True/False` | `collector`, `emitter`, `base`, `C2`. Two-terminal-style PNP with two collectors |
 | `NMos2` | `circle=True/False`, `diode=True/False` | `drain`, `source`, `gate`, `D`, `S`. Two-terminal-style N-channel MOSFET |
 | `PMos2` | `circle=True/False`, `diode=True/False` | `drain`, `source`, `gate`, `D`, `S`. Two-terminal-style P-channel MOSFET |
 | `NFet2` | `bulk=True/False` | `drain`, `source`, `gate`, `bulk`, `D`, `S`. Two-terminal-style N-channel FET |
@@ -654,16 +654,16 @@ All elements accept `at`, `anchor`, `drop`, `theta`, `color`, `fill`, `hold`, `f
 
 | Type | Arguments | Terminals / notes |
 |---|---|---|
-| `Ic` | `size="(width height)"`, `pin="side name number"`, `side="side parameters..."`, `pinspacing`, `plblofst`, `botlabel` | IC with arbitrary pin placement. Position names such as `inL1`, `inR1`, `inT1`, `inB1`, pin names, `pinN`, and `center` |
-| `Multiplexer` | `size` (required), `slant`, `demux=True/False`, `pinspacing`, `pin` | IC with a slanted edge. Position names such as `inL1`, pin names, `pinN`, and `center` |
-| `IcDIP` | `pins`, `width`, `pinw`, `spacing`, `notch=True/False`, `number=True/False`, `pfontsize` | `p1`–`pN`, `p1_in`–`pN_in` |
+| `Ic` | `size="(width height)"`, `pin="side name number"`, `side="side parameters..."`, `pinspacing`, `plblofst`, `botlabel`, `flip`, `reverse` | IC with arbitrary pin placement. Position names such as `inL1`, `inR1`, `inT1`, `inB1`, pin names, `pinN`, and `center` |
+| `Multiplexer` | `size` (required), `slant`, `demux=True/False`, `pinspacing`, `pin`, `flip`, `reverse` | IC with a slanted edge. Position names such as `inL1`, pin names, `pinN`, and `center` |
+| `IcDIP` | `pins`, `width`, `pinw`, `spacing`, `notch=True/False`, `number=True/False`, `pfontsize`, `flip`, `reverse` | `p1`–`pN`, `p1_in`–`pN_in` |
 | `Ic555` | `size="(width height)"` | `TRG`, `THR`, `DIS`, `CTL`, `OUT`, `RST`, `Vcc`, `GND` |
 | `VoltageRegulator` | `size="(width height)"` | `in`, `out`, `gnd` |
 | `DFlipFlop` | `size="(width height)"`, `preclr=True/False`, `preclrinvert` | `D`, `CLK`, `Q`, `Qbar`. `preclr` adds `PRE` and `CLR` |
 | `JKFlipFlop` | `size="(width height)"`, `preclr=True/False`, `preclrinvert` | `J`, `K`, `CLK`, `Q`, `Qbar`. `preclr` adds `PRE` and `CLR` |
 | `SevenSegment` | `digit="0"–"9"/"a"–"f"`, `decimal=True/False`, `anode=True/False`, `cathode=True/False`, `segcolor`, `tilt`, `labelsegments=True/False` | `a`–`g`, `dp`, `anode`, `cathode`, `inL1`, and so on |
-| `Header` | `rows`, `cols`, `pinspacing`, `edge`, `style`, `numbering`, `shownumber=True/False`, `pinfill`, `pinsleft`, `pinsright`, `pinalignleft`, `pinalignright`, `pinfontsizeleft`, `pinfontsizeright`, `flip` | Pin header. `pin1`–`pinN` |
-| `Transformer` | `t1`, `t2`, `core=True/False`, `align="center"/"bottom"/"top"`, `loop=False` | `p1`, `p2`, `s1`, `s2`, `tapP*`, `tapS*` |
+| `Header` | `rows`, `cols`, `pinspacing`, `edge`, `style`, `numbering`, `shownumber=True/False`, `pinfill`, `pinsleft`, `pinsright`, `pinalignleft`, `pinalignright`, `pinfontsizeleft`, `pinfontsizeright`, `flip`, `reverse` | Pin header. `pin1`–`pinN` |
+| `Transformer` | `t1`, `t2`, `core=True/False`, `align="center"/"bottom"/"top"`, `loop=False`, `flip`, `reverse` | `p1`, `p2`, `s1`, `s2`, `tapP*`, `tapS*` |
 | `DE9` | `pinspacing`, `edge`, `number=True/False`, `pinfill` | D-sub 9-pin. `pin1`–`pin9` |
 | `DA15` | Same | D-sub 15-pin. `pin1`–`pin15` |
 | `DB25` | Same | D-sub 25-pin. `pin1`–`pin25` |
@@ -727,14 +727,14 @@ Use `pin="side name number"` and repeat the argument as needed.
 | `AntennaLoop2` | — | Loop antenna (rectangular). `start`, `end` |
 | `BusConnect` | `n`, `slant_up=True/False`, `dy`, `l`, `lwbus` | Bus branch. `pin1`–`pinN`, `start`, `end`, `xy` |
 | `OrthoLines` | `n`, `dy`, `xstart` | Orthogonal multi-wire bundle. No terminals. Use `at` and `to` for start and end |
-| `Rectifier` | `fill=True`, `fill="color"` | Diode bridge. `N`, `S`, `E`, `W` |
+| `Rectifier` | `fill=True/False`, `fill="color"` | Diode bridge. `N`, `S`, `E`, `W` |
 | `LoopCurrent` | `elms=[...]`, `pad`, `direction="cw"/"ccw"`, `theta1`, `theta2` | Elliptical loop-current arrow. `center` |
 | `CurrentLabel` | `top=True/False`, `ofst`, `length`, `headlength`, `headwidth` | Current arrow along a component. Specify the component name in `at` |
 | `CurrentLabelInline` | `direction="in"/"out"`, `start=True/False`, `ofst`, `headlength`, `headwidth` | Inline current arrow on a wire. Specify the component name in `at` |
 
 - `OrthoLines`'s `n` is the number of wires (1–100), `dy` is the spacing (default 0.6), and `xstart` is the position of the first vertical segment (0–1).
 - `BusConnect`'s `n` is the number of branches (1–100, default 1), `dy` is the branch spacing, `l` is the branch length, and `lwbus` is the bus line width. Because `up` conflicts with the direction keyword, use `slant_up` to set the slant direction.
-- `CoaxConnect`, `Plug`, `Jack`, `Terminal`, and `Jumper` accept `at`, `anchor`, `theta`, `color`, and `label`.
+- `CoaxConnect`, `Plug`, `Jack`, `Terminal`, and `Jumper` accept `at`, `anchor`, `theta`, `flip`, `reverse`, `color`, and `label`.
 - `AudioJack`, `Speaker`, `Mic`, and the `Antenna` family accept `at`, `color`, `theta`, `flip`, `reverse`, `hold`, and `label`. Direction keywords are treated as `theta`. `length` is an error.
 - `Rectifier` accepts `at`, `anchor`, `theta`, `color`, `fill`, `flip`, and `reverse`. It does not follow changes to `unit`.
 - `LoopCurrent`'s `elms=[top right bottom left]` lists the four named components enclosing the loop. `pad` defaults to 0.2 drawing units, `theta1` to 35, and `theta2` to -35.
@@ -753,7 +753,7 @@ Use `pin="side name number"` and repeat the argument as needed.
 | `DualVacuumTube` | `grids_left`, `grids_right`, `heater=True/False`, `cathode="heated"`, `anodetype="plate"` | `anodeA`/`anodeB`, `cathodeA`/`cathodeB`, `gridA*`/`gridB*`, `heat1`/`heat2`, `N`–`SW` |
 
 - Vacuum tube dimensions match schemdraw's `TubeBase` and do not follow `unit`.
-- `Triode` accepts `at`, `anchor`, `theta`, `color`, labels, `heater`, and `split`.
+- Vacuum tubes accept `at`, `anchor`, `theta`, `color`, `flip`, `reverse`, and labels. `Triode` also accepts `heater` and `split`.
 - Labels on `VacuumTube` family components can use terminal names in `loc`; the default is top center. Terminal-name labels follow schemdraw's `LabelHint` (`ofst`, `halign`, `valign`, and `fontsize`).
 - `DualVacuumTube` supports only `cathode="heated"` and `anodetype="plate"`.
 
@@ -783,7 +783,7 @@ Use `pin="side name number"` and repeat the argument as needed.
 | `Oscilloscope` | `screen_fill`, `screen_lw`, `signal`, `signal_color`, `signal_lw`, `grid`, `grid_color`, `grid_lw` | Oscilloscope. `signal` is `none`, `sine`, `square`, or `triangle` |
 
 - The box exposes `in1`, `in2`, `name`, `N`, `S`, `E`, `W`, `NE`, `NW`, `SE`, `SW`, and `xy`.
-- Accepts `at`, `anchor`, `color`, `input_fill`, `width`, `corner`, `inputs`, `input_ofst`, `input_lw`, and `input_rad`.
+- Accepts `at`, `anchor`, `theta`, `flip`, `reverse`, `color`, `input_fill`, `width`, `corner`, `inputs`, `input_ofst`, `input_lw`, and `input_rad`. Direction keywords are treated as `theta`; the existing drawing direction is not inherited. `hold` is not supported.
 - The default ending position is `in2`. `anchor` can use `in1`, `in2`, and so on as the placement reference.
 - Label `loc` can be `name`, `in1`, or `in2`; `MeterDigital` also accepts `display`.
 - A `needle_percent` value outside the valid range is an error.

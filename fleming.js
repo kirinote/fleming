@@ -24,6 +24,10 @@
 (function (root) {
   'use strict';
 
+  const SCRIPT_URL = typeof document !== 'undefined' && document.currentScript
+    ? document.currentScript.src
+    : null;
+
   // Reference drawings are developer data: render() never reads them, so the
   // release build ships an empty object and stays at code size. The full set is
   // generated into reference/fleming_dev.js by reference/embed_reference.py.
@@ -842,10 +846,7 @@
       else { ax = xmax; ay = (ymin + ymax) / 2; }
       const th = ((degrees - rotate
         + (loc === 'left' ? 90 : loc === 'bottom' ? 180 : loc === 'right' ? 270 : 0)) % 360 + 360) % 360;
-      [halign, valign] = [
-        ['center', 'bottom'], ['right', 'bottom'], ['right', 'center'], ['right', 'top'],
-        ['center', 'top'], ['left', 'top'], ['left', 'center'], ['left', 'bottom']
-      ][Math.round(th / 45) % 8];
+      [halign, valign] = LABEL_ROTALIGN[Math.round(th / 45) % 8];
     } else {
       throw new Error(`Unsupported label location: ${loc}`);
     }
@@ -1027,6 +1028,11 @@
 
   // Ic-derived chips with fixed pin layouts. `slot` is Schemdraw's 'n/count'
   // position along a side; `angle` in degree applies to the whole box.
+  // Definitions registered from `part {}` sources. Keeping them separate from
+  // the built-in table lets a user definition override a built-in type with
+  // the same name (for example Ic555).
+  const customChipDefinitions = Object.create(null);
+
   const chipDefinitions = {
     VoltageRegulator: {
       w: 2, h: 1.5, lead: .5,
@@ -1692,16 +1698,12 @@
     const px = 36, bubble = 0.12 * px, gatel = 0.65 * px;
     const gateNumber = (key, fallback) => {
       if (!(key in options)) return fallback;
-      if (typeof options[key] !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options[key])) throw new Error(`${key} must be a non-negative number.`);
+      if (!isDecimalLiteral(options[key])) throw new Error(`${key} must be a non-negative number.`);
       const value = Number(options[key]);
       if (!Number.isFinite(value) || value < 0) throw new Error(`${key} must be a non-negative number.`);
       return value * px;
     };
-    const gateBool = (key, fallback) => {
-      if (!(key in options)) return fallback;
-      if (!['True', 'False'].includes(options[key])) throw new Error(`${key} must be True or False.`);
-      return options[key] === 'True';
-    };
+    const gateBool = optionBool(options);
     let inputs = 2;
     if (logicMultiInputTypes.has(type) && 'inputs' in options) {
       if (typeof options.inputs !== 'string' || !/^\d+$/.test(options.inputs)) throw new Error('inputs must be an integer of at least 2.');
@@ -2111,7 +2113,7 @@
         }
         continue;
       }
-      const match = /^([A-Za-z_]\w*)\s*:\s*(.*)$/.exec(line);
+      const match = /^([A-Za-z0-9_]+)\s*:\s*(.*)$/.exec(line);
       if (!match) {
         // Text that belongs to a previous component's argument list was split
         // off by a line break, e.g. `label="'x'` / `loc='bot'"` or a bare `left`
@@ -2458,6 +2460,72 @@
     return out;
   }
 
+  // Schemdraw's text alignment keywords → SVG text-anchor / dominant-baseline.
+  const TEXT_ANCHOR = { left: 'start', center: 'middle', right: 'end' };
+  const TEXT_BASELINE = { center: 'central', top: 'hanging', bottom: 'ideographic' };
+
+  // Schemdraw's label alignment per 45° sector around an element, starting at
+  // "above" and turning clockwise. Rotated and anchor-aligned labels both read
+  // it, so the table lives in one place.
+  const LABEL_ROTALIGN = [
+    ['center', 'bottom'], ['right', 'bottom'], ['right', 'center'], ['right', 'top'],
+    ['center', 'top'], ['left', 'top'], ['left', 'center'], ['left', 'bottom']
+  ];
+
+  // True for a finite decimal literal (no sign, no exponent), the form most
+  // component sizes are written in.
+  function isDecimalLiteral(value) {
+    return typeof value === 'string' && /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value);
+  }
+
+  // Schemdraw's `theta=` component option: a signed finite number, in degrees.
+  // Return the string so callers that keep the raw value (e.g. angle
+  // normalisation) do not re-parse it.
+  function readThetaText(options) {
+    if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
+    return options.theta;
+  }
+  const readTheta = options => Number(readThetaText(options));
+
+  // Label extents (local units) for the Ground / Vdd / Vss / NoConnect family;
+  // `lead` is the Ground lead length in px. Used for label placement only.
+  function groundExtents(type, lead) {
+    const yExtent = type === 'Vdd' ? [-14.4, 0] : type === 'Vss' ? [0, 14.4] : type === 'NoConnect' ? [-6.75, 6.75] : type === 'Ground' ? [0, lead + 8.64] : [0, 23.4];
+    const xExtent = type === 'GroundChassis' ? [-13.5, 6.75] : (type === 'Ground' || type === 'GroundSignal') ? [-9, 9] : [-6.75, 6.75];
+    return [yExtent, xExtent];
+  }
+
+  // Reader for Schemdraw's `True`/`False` component options. Element branches
+  // only differ in how they carve this out; the validation is the same.
+  function optionBool(options) {
+    return (key, fallback) => {
+      if (!(key in options)) return fallback;
+      if (!['True', 'False'].includes(options[key])) throw new Error(`${key} must be True or False.`);
+      return options[key] === 'True';
+    };
+  }
+
+  // Single emitter for SVG text shared by element glyphs. `fill` is an
+  // attribute fragment ("" or ' fill="..."'); `dy` adds Schemdraw's tspan
+  // baseline shift when the caller has not pre-applied it.
+  function svgText(x, y, value, {
+    size = 14,
+    anchor = 'middle',
+    baseline = 'central',
+    fill = '',
+    dy = 0,
+    family = 'sans-serif',
+  } = {}) {
+    const attrs = `x="${x}" y="${y}"`
+      + (anchor ? ` text-anchor="${anchor}"` : '')
+      + (baseline ? ` dominant-baseline="${baseline}"` : '')
+      + fill
+      + ` font-family="${family}" font-size="${size}"`;
+    return dy
+      ? `<text ${attrs}><tspan x="${x}" dy="${dy}">${value}</tspan></text>`
+      : `<text ${attrs}>${value}</text>`;
+  }
+
   // Split a `<text>` element holding newlines into one tspan per line.
   function expandMultiline(svg) {
     return svg.replace(/<text ([^>]*)>([\s\S]*?)<\/text>/g, (match, attrs, body) => {
@@ -2599,11 +2667,7 @@
       }
       return Number(raw);
     };
-    const bool = (key, fallback) => {
-      if (!(key in options)) return fallback;
-      if (!['True', 'False'].includes(options[key])) throw new Error(`${key} must be True or False.`);
-      return options[key] === 'True';
-    };
+    const bool = optionBool(options);
     const path = (points, closed = false, lw = 2) => {
       const d = points.map(([lx, ly], i) => `${i ? 'L' : 'M'} ${(lx * U).toFixed(4)},${(-ly * U).toFixed(4)}`).join(' ');
       // Schemdraw can fill a segment only when its path repeats a point, so a
@@ -2776,6 +2840,13 @@
     return buildSvg(result);
   }
 
+  // The one root <svg> wrapper for every document Fleming emits: a single
+  // circuit, a titled circuit, or a layout of several circuits. `attrs` starts
+  // with the size attributes (width/height/viewBox) that follow the namespace.
+  function svgDocument(attrs, content) {
+    return `<svg xmlns="http://www.w3.org/2000/svg"${attrs} role="img" aria-label="Circuit diagram">${content}</svg>`;
+  }
+
   // Assemble the pieces collected by renderRecords into one SVG document.
   function buildSvg({ elements, minX, minY, maxX, maxY, labelSize, inchesPerUnit }) {
     // Keep large label text from touching the viewport edge.
@@ -2785,7 +2856,7 @@
     // Schemdraw's SVG backend writes the viewBox size in points, so the drawing
     // keeps its intrinsic size when embedded.
     const size = ` width="${Number(width.toFixed(3))}pt" height="${Number(height.toFixed(3))}pt"`;
-    return `<svg xmlns="http://www.w3.org/2000/svg"${size} viewBox="${viewBox}" role="img" aria-label="Circuit diagram">${expandMultiline(elements.join(''))}</svg>`;
+    return svgDocument(`${size} viewBox="${viewBox}"`, expandMultiline(elements.join('')));
   }
 
   // Draw one block of components and return the finished geometry. Subcircuits
@@ -2811,6 +2882,15 @@
       overlay.push(`<circle cx="${cx}" cy="${cy}" r="${r}" fill="${markerFill}" stroke="${markerColor}" stroke-width="2"/>`);
     };
     const whiteMarker = bgMarker;
+    // Remember a named element's terminals and the box it covers. `type`,
+    // `dir` and `reversed` are only recorded by branches that read them back.
+    const rememberElement = (name, anchors, { type = null, dir = null, reversed = null } = {}) => {
+      names[name] = anchors;
+      if (type !== null) namedTypes[name] = type;
+      if (dir !== null) namedDirs[name] = dir;
+      if (reversed !== null) namedReversed[name] = reversed;
+      namedBoxes[name] = { ...elemBox };
+    };
     // Local → world for the `translate(ox oy) rotate(-deg) scale(sx sy)` groups
     // used by the stand-alone symbols.
     const localToWorld = (ox, oy, sx, sy, degrees) => {
@@ -2847,6 +2927,14 @@
       const { name, args } = record;
       elemBox = { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity };
       let type = record.type;
+      // A definition registered from `part {}` wins over a built-in type with
+      // the same name. Route it to a private chip-definition key so none of
+      // the built-in type branches below can claim it first.
+      if (customChipDefinitions[type]) {
+        const originalType = type;
+        type = `#ic:${originalType}`;
+        chipDefinitions[type] = customChipDefinitions[originalType];
+      }
       // `Arrow` is Schemdraw's Line with arrow defaults (`double` → `<->`).
       if (type === 'Arrow') {
         const dbl = args.find(arg => arg.key === 'double');
@@ -2939,7 +3027,7 @@
         continue;
       }
       const previousState = [x, y, direction];
-      if (!record.sub && !['Resistor', 'ResistorIEEE', 'ResistorIEC', 'ResistorVar', 'ResistorVarIEC', 'ResistorVarIEEE', 'Capacitor', 'Capacitor2', 'Inductor', 'Inductor2', 'CPE', 'Nullator', 'Norator', 'Diode', 'DiodeTunnel', 'DiodeTVS', 'DiodeShockley', 'Josephson', 'Zener', 'LED', 'Diac', 'Schottky', 'Varactor', 'Potentiometer', 'PotentiometerIEC', 'PotentiometerIEEE', 'Rshunt', 'SCR', 'Triac', 'Fuse', 'FuseIEC', 'FuseIEEE', 'RBox', 'Thermistor', 'Crystal', 'CapacitorVar', 'CapacitorTrim', 'Photoresistor', 'PhotoresistorBox', 'PhotoresistorIEC', 'PhotoresistorIEEE', 'Coax', 'Triax', 'Motor', 'BusLine', 'DataBusLine', 'BusConnect', 'CoaxConnect', 'Plug', 'Jack', 'Terminal', 'Jumper', 'DE9', 'DB25', 'DA15', 'DC37', 'DD50', 'Switch', 'Button', 'SwitchSpdt', 'SwitchSpdt2', 'SwitchDpst', 'SwitchDpdt', 'SwitchRotary', 'SwitchDIP', 'SwitchReed', 'Battery', 'BatteryCell', 'BatteryDouble', 'Line', 'Wire', 'OrthoLines', 'Dot', 'Source', 'SourceSin', 'SourceV', 'SourceI', 'SourcePulse', 'SourceSquare', 'SourceTriangle', 'SourceRamp', 'Lamp', 'Lamp2', 'Solar', 'Neon', 'Photodiode', 'LED2', 'FuseUS', 'Memristor', 'Memristor2', 'SparkGap', 'MeterV', 'MeterA', 'MeterI', 'MeterOhm', 'MeterArrow', 'SourceControlled', 'SourceControlledV', 'SourceControlledI', 'Gap', 'Breaker', 'Optocoupler', 'Relay', 'Opamp', 'Ground', 'GroundSignal', 'GroundChassis', 'Vdd', 'Vss', 'NoConnect', 'Antenna', 'AntennaLoop', 'AntennaLoop2', 'Speaker', 'Mic', 'AudioJack', "OutletA","OutletB","OutletC","OutletD","OutletE","OutletF","OutletG","OutletH","OutletI","OutletJ","OutletK","OutletL", 'Arrowhead', 'DotDotDot', 'Label', 'Tag', 'Bjt', 'JFet', 'Hemt', 'NpnSchottky', 'PnpSchottky', 'BjtNpn', 'BjtPnp', 'BjtPnp2c', 'BjtNpn2', 'BjtPnp2', 'BjtPnp2c2', 'IgbtN', 'IgbtP', 'NpnPhoto', 'PnpPhoto', 'AnalogNFet', 'AnalogPFet', 'AnalogBiasedFet', 'NMos2', 'PMos2', 'NFet2', 'PFet2', 'JFetN2', 'JFetP2', 'JFetN', 'JFetP', 'NFet', 'PFet', 'NMos', 'PMos', 'CurrentMirror', 'VoltageMirror', 'Ic', 'Multiplexer', 'VoltageRegulator', 'DFlipFlop', 'JKFlipFlop', 'Ic555', 'SevenSegment', 'MeterBox', 'MeterAnalog', 'MeterDigital', 'Oscilloscope', 'IcDIP', 'Header', 'Transformer', 'LoopCurrent', 'CurrentLabel', 'CurrentLabelInline', 'Rectifier', 'Triode', 'DualVacuumTube', 'VacuumTube', 'TubeDiode', 'Tetrode', 'Pentode', 'NixieTube', 'Nullor', 'VoltageTransactor', 'TransimpedanceTransactor', 'CurrentTransactor', 'TransadmittanceTransactor', 'Box', 'Square', 'Circle', 'Sum', 'SumSigma', 'Mixer', 'Amp', 'OscillatorBox', 'Oscillator', 'Filter', 'Adc', 'Dac', 'Demod', 'Circulator', 'Isolator', 'VGA', 'dsp_Speaker', ...logicGateTypes].includes(type)) throw new Error(`Unsupported component: ${type}`);
+      if (!record.sub && !['Resistor', 'ResistorIEEE', 'ResistorIEC', 'ResistorVar', 'ResistorVarIEC', 'ResistorVarIEEE', 'Capacitor', 'Capacitor2', 'Inductor', 'Inductor2', 'CPE', 'Nullator', 'Norator', 'Diode', 'DiodeTunnel', 'DiodeTVS', 'DiodeShockley', 'Josephson', 'Zener', 'LED', 'Diac', 'Schottky', 'Varactor', 'Potentiometer', 'PotentiometerIEC', 'PotentiometerIEEE', 'Rshunt', 'SCR', 'Triac', 'Fuse', 'FuseIEC', 'FuseIEEE', 'RBox', 'Thermistor', 'Crystal', 'CapacitorVar', 'CapacitorTrim', 'Photoresistor', 'PhotoresistorBox', 'PhotoresistorIEC', 'PhotoresistorIEEE', 'Coax', 'Triax', 'Motor', 'BusLine', 'DataBusLine', 'BusConnect', 'CoaxConnect', 'Plug', 'Jack', 'Terminal', 'Jumper', 'DE9', 'DB25', 'DA15', 'DC37', 'DD50', 'Switch', 'Button', 'SwitchSpdt', 'SwitchSpdt2', 'SwitchDpst', 'SwitchDpdt', 'SwitchRotary', 'SwitchDIP', 'SwitchReed', 'Battery', 'BatteryCell', 'BatteryDouble', 'Line', 'Wire', 'OrthoLines', 'Dot', 'Source', 'SourceSin', 'SourceV', 'SourceI', 'SourcePulse', 'SourceSquare', 'SourceTriangle', 'SourceRamp', 'Lamp', 'Lamp2', 'Solar', 'Neon', 'Photodiode', 'LED2', 'FuseUS', 'Memristor', 'Memristor2', 'SparkGap', 'MeterV', 'MeterA', 'MeterI', 'MeterOhm', 'MeterArrow', 'SourceControlled', 'SourceControlledV', 'SourceControlledI', 'Gap', 'Breaker', 'Optocoupler', 'Relay', 'Opamp', 'Ground', 'GroundSignal', 'GroundChassis', 'Vdd', 'Vss', 'NoConnect', 'Antenna', 'AntennaLoop', 'AntennaLoop2', 'Speaker', 'Mic', 'AudioJack', "OutletA","OutletB","OutletC","OutletD","OutletE","OutletF","OutletG","OutletH","OutletI","OutletJ","OutletK","OutletL", 'Arrowhead', 'DotDotDot', 'Label', 'Tag', 'Bjt', 'JFet', 'Hemt', 'NpnSchottky', 'PnpSchottky', 'BjtNpn', 'BjtPnp', 'BjtPnp2c', 'BjtNpn2', 'BjtPnp2', 'BjtPnp2c2', 'IgbtN', 'IgbtP', 'NpnPhoto', 'PnpPhoto', 'AnalogNFet', 'AnalogPFet', 'AnalogBiasedFet', 'NMos2', 'PMos2', 'NFet2', 'PFet2', 'JFetN2', 'JFetP2', 'JFetN', 'JFetP', 'NFet', 'PFet', 'NMos', 'PMos', 'CurrentMirror', 'VoltageMirror', 'Ic', 'Multiplexer', 'VoltageRegulator', 'DFlipFlop', 'JKFlipFlop', 'Ic555', 'SevenSegment', 'MeterBox', 'MeterAnalog', 'MeterDigital', 'Oscilloscope', 'IcDIP', 'Header', 'Transformer', 'LoopCurrent', 'CurrentLabel', 'CurrentLabelInline', 'Rectifier', 'Triode', 'DualVacuumTube', 'VacuumTube', 'TubeDiode', 'Tetrode', 'Pentode', 'NixieTube', 'Nullor', 'VoltageTransactor', 'TransimpedanceTransactor', 'CurrentTransactor', 'TransadmittanceTransactor', 'Box', 'Square', 'Circle', 'Sum', 'SumSigma', 'Mixer', 'Amp', 'OscillatorBox', 'Oscillator', 'Filter', 'Adc', 'Dac', 'Demod', 'Circulator', 'Isolator', 'VGA', 'dsp_Speaker', ...logicGateTypes].includes(type) && !chipDefinitions[type]) throw new Error(`Unsupported component: ${type}`);
       const isMeter = ['MeterBox', 'MeterAnalog', 'MeterDigital', 'Oscilloscope'].includes(type);
       const isSource = ['Source', 'SourceV', 'SourceSin', 'SourceI', 'SourcePulse', 'SourceSquare', 'SourceTriangle', 'SourceRamp', 'Lamp', 'Lamp2', 'Solar', 'Neon', 'MeterV', 'MeterA', 'MeterI', 'MeterOhm', 'MeterArrow', 'SourceControlled', 'SourceControlledV', 'SourceControlledI', 'Solar', 'Neon'].includes(type);
       if (name && Object.prototype.hasOwnProperty.call(names, name)) throw new Error(`Duplicate component name: ${name}`);
@@ -2962,7 +3050,7 @@
           if (!options.side) options.side = [];
           options.side.push(value);
         } else {
-          if (!record.sub && !['at', 'to', 'tox', 'toy', 'endpoints', 'anchor', 'theta', 'color', 'drop', 'shift', 'scale', 'tap_length', 'idot', 'dot', 'leads', 'lead', 'hold', 'flip', 'reverse', 'length', 'shape', 'k', 'arrow', 'delta', 'dx', 'dy', 'size', 'pin', 'side', 'preclr', 'preclrinvert', 'slant', 'pinspacing', 'demux', 'decimal', 'digit', 'segcolor', 'tilt', 'labelsegments', 'anode', 'cathode', 'needle_percent', 'window_fill', 'input_fill', 'signal', 'signal_color', 'signal_lw', 'grid', ...(DSP_TYPES.has(type) ? ['w', 'h', 'minsize', 'pad', 'radius', 'response', 'tuneup', 'N', 'E', 'S', 'W', 'fill', ...(type === 'Mixer' ? ['fontsize'] : [])] : []), ...(['IcDIP', 'Header', 'Transformer'].includes(type) ? ['pins', 'notch', 'width', 'pinw', 'spacing', 'number', 'pfontsize', 'rows', 'cols', 'style', 'numbering', 'shownumber', 'pinspacing', 'edge', 'pinfill', 't1', 't2', 'core', 'loop', 'align', 'pinsleft', 'pinsright', 'pinalignleft', 'pinalignright', 'pinfontsizeleft', 'pinfontsizeright'] : []), ...(['NFet2', 'PFet2', 'NFet', 'PFet'].includes(type) ? ['bulk'] : []), ...(['JFetN2', 'JFetP2', 'BjtNpn2', 'BjtPnp2', 'BjtPnp2c2'].includes(type) ? ['circle'] : []), ...(['AnalogNFet', 'AnalogPFet', 'AnalogBiasedFet'].includes(type) ? ['bulk', 'offset_gate', 'source_arrow'] : []), ...(type === 'Breaker' ? ['dots'] : []), ...(type === 'Optocoupler' ? ['box', 'boxfill', 'boxpad', 'base'] : []), ...(type === 'Relay' ? ['switch', 'core', 'link', 'box', 'boxfill', 'boxpad', 'swreverse', 'swflip', 'unit', 'cycl'] : []), ...(type === 'Inductor2' ? ['loops', 'core'] : []), ...(type === 'Capacitor2' ? ['polar'] : []), ...(type === 'Josephson' ? ['box'] : []), ...(type === 'Coax' ? ['radius', 'leadlen'] : []), ...(type === 'Triax' ? ['radiusinner', 'radiusouter', 'leadlen', 'shieldofststart', 'shieldofstend'] : []), ...(type === 'BusLine' ? ['lw'] : []), ...(type === 'BusConnect' ? ['n', 'slant_up', 'dy', 'lwbus', 'l'] : []), ...(type === 'CoaxConnect' ? ['radius', 'radiusinner', 'fillinner'] : []), ...(type === 'Terminal' ? ['r', 'open'] : []), ...(type === 'Jumper' ? ['pinspacing'] : []), ...(['DE9', 'DB25', 'DA15', 'DC37', 'DD50'].includes(type) ? ['pinspacing', 'edge', 'number', 'pinfill'] : []), ...(['MeterBox', 'MeterAnalog', 'MeterDigital', 'Oscilloscope'].includes(type) ? ['width', 'corner', 'inputs', 'input_ofst', 'input_lw', 'input_rad'] : []), ...(type === 'MeterAnalog' ? ['needle_color', 'needle_width'] : []), ...(['MeterDigital', 'Oscilloscope'].includes(type) ? ['screen_fill', 'screen_lw'] : []), ...(type === 'Oscilloscope' ? ['grid_color', 'grid_lw'] : []), ...(logicMultiInputTypes.has(type) ? ['inputs', 'inputnots', 'leadin', 'leadout'] : []), ...(type === 'Tristate' ? ['outputnot', 'controlnot'] : []), ...(type === 'Ic' ? ['plblofst', 'botlabel'] : []), ...(type === 'OrthoLines' ? ['n', 'dy', 'xstart'] : []), ...(type === 'Capacitor' ? ['polar'] : []), ...(type === 'Inductor' ? ['core'] : []), ...(['Diode', 'LED'].includes(type) ? ['fill'] : []), ...(type === 'Dot' ? ['open'] : []), ...(type === 'Opamp' ? ['sign'] : []), ...(type === 'Button' ? ['nc', 'contacts'] : []), ...(['NMos', 'PMos', 'NMos2', 'PMos2'].includes(type) ? ['diode'] : []), ...(['NFet', 'PFet'].includes(type) ? ['bulk'] : []), ...(['Switch', 'SwitchSpdt', 'SwitchSpdt2'].includes(type) ? ['contacts', 'nc', 'action'] : []), ...(type === 'SwitchRotary' ? ['n', 'dtheta', 'theta0', 'radius', 'arrowlen', 'arrowcontact'] : []), ...(type === 'SwitchDIP' ? ['n', 'pattern', 'switchcolor', 'swidth', 'spacing'] : []), ...(['SwitchDpst', 'SwitchDpdt'].includes(type) ? ['contacts', 'link'] : []), ...(['Bjt', 'JFet', 'NpnSchottky', 'PnpSchottky', 'BjtNpn', 'BjtPnp', 'BjtPnp2c', 'JFetN', 'JFetP', 'NMos', 'PMos', 'NMos2', 'PMos2'].includes(type) ? ['circle'] : []), ...(type === 'Hemt' ? ['split', 'source_arrow'] : []), ...(type === 'AudioJack' ? ['ring', 'switch', 'ringswitch', 'dots', 'open', 'radius'] : []), ...(/^Outlet[A-L]$/.test(type) ? ['plug'] : []), ...(type === 'Arrowhead' ? ['headwidth', 'headlength'] : []), ...(type === 'DotDotDot' ? ['radius', 'open'] : []), ...(type === 'Tag' ? ['width', 'height'] : []), ...(type === 'Arrow' ? ['double'] : []), ...(type === 'LoopCurrent' ? ['elms', 'pad', 'direction', 'theta1', 'theta2'] : []), ...(type === 'CurrentLabel' ? ['top', 'ofst', 'headlength', 'headwidth'] : []), ...(type === 'CurrentLabelInline' ? ['direction', 'start', 'ofst', 'headlength', 'headwidth'] : []), ...(['Nullor', 'VoltageTransactor', 'TransimpedanceTransactor', 'CurrentTransactor', 'TransadmittanceTransactor'].includes(type) ? ['reverse_output'] : []), ...(type === 'Triode' ? ['heater', 'split'] : []), ...(['VacuumTube', 'TubeDiode', 'Tetrode', 'Pentode'].includes(type) ? ['cathode', 'anodetype', 'grids', 'heater', 'split', 'strap'] : []), ...(type === 'NixieTube' ? ['anodes', 'cathode', 'anodetype', 'grid'] : []), ...(type === 'DualVacuumTube' ? ['grids_left', 'grids_right', 'heater', 'cathode', 'anodetype'] : [])].includes(key)) throw new Error(`Unsupported argument: ${key}`);
+          if (!record.sub && !['at', 'to', 'tox', 'toy', 'endpoints', 'anchor', 'theta', 'color', 'drop', 'shift', 'scale', 'tap_length', 'idot', 'dot', 'leads', 'lead', 'hold', 'flip', 'reverse', 'length', 'shape', 'k', 'arrow', 'delta', 'dx', 'dy', 'size', 'pin', 'side', 'preclr', 'preclrinvert', 'slant', 'pinspacing', 'demux', 'decimal', 'digit', 'segcolor', 'tilt', 'labelsegments', 'anode', 'cathode', 'needle_percent', 'window_fill', 'input_fill', 'signal', 'signal_color', 'signal_lw', 'grid', ...(DSP_TYPES.has(type) ? ['w', 'h', 'minsize', 'pad', 'radius', 'response', 'tuneup', 'N', 'E', 'S', 'W', 'fill', ...(type === 'Mixer' ? ['fontsize'] : [])] : []), ...(['IcDIP', 'Header', 'Transformer'].includes(type) ? ['pins', 'notch', 'width', 'pinw', 'spacing', 'number', 'pfontsize', 'rows', 'cols', 'style', 'numbering', 'shownumber', 'pinspacing', 'edge', 'pinfill', 't1', 't2', 'core', 'loop', 'align', 'pinsleft', 'pinsright', 'pinalignleft', 'pinalignright', 'pinfontsizeleft', 'pinfontsizeright'] : []), ...(['NFet2', 'PFet2', 'NFet', 'PFet'].includes(type) ? ['bulk'] : []), ...(['JFetN2', 'JFetP2', 'BjtNpn2', 'BjtPnp2', 'BjtPnp2c2'].includes(type) ? ['circle'] : []), ...(['AnalogNFet', 'AnalogPFet', 'AnalogBiasedFet'].includes(type) ? ['bulk', 'offset_gate', 'source_arrow'] : []), ...(type === 'Breaker' ? ['dots'] : []), ...(type === 'Optocoupler' ? ['box', 'boxfill', 'boxpad', 'base'] : []), ...(type === 'Relay' ? ['switch', 'core', 'link', 'box', 'boxfill', 'boxpad', 'swreverse', 'swflip', 'unit', 'cycl'] : []), ...(type === 'Inductor2' ? ['loops', 'core'] : []), ...(type === 'Capacitor2' ? ['polar'] : []), ...(type === 'Josephson' ? ['box'] : []), ...(type === 'Coax' ? ['radius', 'leadlen'] : []), ...(type === 'Triax' ? ['radiusinner', 'radiusouter', 'leadlen', 'shieldofststart', 'shieldofstend'] : []), ...(type === 'BusLine' ? ['lw'] : []), ...(type === 'BusConnect' ? ['n', 'slant_up', 'dy', 'lwbus', 'l'] : []), ...(type === 'CoaxConnect' ? ['radius', 'radiusinner', 'fillinner'] : []), ...(type === 'Terminal' ? ['r', 'open'] : []), ...(type === 'Jumper' ? ['pinspacing'] : []), ...(['DE9', 'DB25', 'DA15', 'DC37', 'DD50'].includes(type) ? ['pinspacing', 'edge', 'number', 'pinfill'] : []), ...(['MeterBox', 'MeterAnalog', 'MeterDigital', 'Oscilloscope'].includes(type) ? ['width', 'corner', 'inputs', 'input_ofst', 'input_lw', 'input_rad'] : []), ...(type === 'MeterAnalog' ? ['needle_color', 'needle_width'] : []), ...(['MeterDigital', 'Oscilloscope'].includes(type) ? ['screen_fill', 'screen_lw'] : []), ...(type === 'Oscilloscope' ? ['grid_color', 'grid_lw'] : []), ...(logicMultiInputTypes.has(type) ? ['inputs', 'inputnots', 'leadin', 'leadout'] : []), ...(type === 'Tristate' ? ['outputnot', 'controlnot'] : []), ...(type === 'Ic' ? ['plblofst', 'botlabel'] : []), ...(type === 'OrthoLines' ? ['n', 'dy', 'xstart'] : []), ...(type === 'Capacitor' ? ['polar'] : []), ...(type === 'Inductor' ? ['core'] : []), ...(type === 'Rectifier' || ['Diode', 'LED'].includes(type) ? ['fill'] : []), ...(type === 'Dot' ? ['open'] : []), ...(type === 'Opamp' ? ['sign'] : []), ...(type === 'Button' ? ['nc', 'contacts'] : []), ...(['NMos', 'PMos', 'NMos2', 'PMos2'].includes(type) ? ['diode'] : []), ...(['NFet', 'PFet'].includes(type) ? ['bulk'] : []), ...(['Switch', 'SwitchSpdt', 'SwitchSpdt2'].includes(type) ? ['contacts', 'nc', 'action'] : []), ...(type === 'SwitchRotary' ? ['n', 'dtheta', 'theta0', 'radius', 'arrowlen', 'arrowcontact'] : []), ...(type === 'SwitchDIP' ? ['n', 'pattern', 'switchcolor', 'swidth', 'spacing'] : []), ...(['SwitchDpst', 'SwitchDpdt'].includes(type) ? ['contacts', 'link'] : []), ...(['Bjt', 'JFet', 'NpnSchottky', 'PnpSchottky', 'BjtNpn', 'BjtPnp', 'BjtPnp2c', 'JFetN', 'JFetP', 'NMos', 'PMos', 'NMos2', 'PMos2'].includes(type) ? ['circle'] : []), ...(type === 'Hemt' ? ['split', 'source_arrow'] : []), ...(type === 'AudioJack' ? ['ring', 'switch', 'ringswitch', 'dots', 'open', 'radius'] : []), ...(/^Outlet[A-L]$/.test(type) ? ['plug'] : []), ...(type === 'Arrowhead' ? ['headwidth', 'headlength'] : []), ...(type === 'DotDotDot' ? ['radius', 'open'] : []), ...(type === 'Tag' ? ['width', 'height'] : []), ...(type === 'Arrow' ? ['double'] : []), ...(type === 'LoopCurrent' ? ['elms', 'pad', 'direction', 'theta1', 'theta2'] : []), ...(type === 'CurrentLabel' ? ['top', 'ofst', 'headlength', 'headwidth'] : []), ...(type === 'CurrentLabelInline' ? ['direction', 'start', 'ofst', 'headlength', 'headwidth'] : []), ...(['Nullor', 'VoltageTransactor', 'TransimpedanceTransactor', 'CurrentTransactor', 'TransadmittanceTransactor'].includes(type) ? ['reverse_output'] : []), ...(type === 'Triode' ? ['heater', 'split'] : []), ...(['VacuumTube', 'TubeDiode', 'Tetrode', 'Pentode'].includes(type) ? ['cathode', 'anodetype', 'grids', 'heater', 'split', 'strap'] : []), ...(type === 'NixieTube' ? ['anodes', 'cathode', 'anodetype', 'grid'] : []), ...(type === 'DualVacuumTube' ? ['grids_left', 'grids_right', 'heater', 'cathode', 'anodetype'] : [])].includes(key)) throw new Error(`Unsupported argument: ${key}`);
           if (Object.prototype.hasOwnProperty.call(options, key)) throw new Error(`Duplicate argument: ${key}`);
           options[key] = value === undefined ? true : value;
         }
@@ -3026,8 +3114,7 @@
         if (!Number.isFinite(local.minX)) throw new Error(`Subcircuit ${type} draws nothing.`);
         let theta = 0;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          theta = Number(options.theta);
+          theta = readTheta(options);
         }
         const origin = 'at' in options ? atPoint(options.at) : [x, y];
         let shift = [0, 0];
@@ -3073,10 +3160,15 @@
         // anchors. It is a compound element, so it does not move the cursor.
         if (selectedDirection || length !== null || Object.keys(options).some(key => !['at', 'anchor', 'theta', 'color', 'fill', 'flip', 'reverse'].includes(key))) throw new Error('Rectifier supports at, anchor, theta, color, fill, flip, and reverse.');
         if ('at' in options) [x, y] = atPoint(options.at);
+        // Schemdraw's Rectifier passes `fill=self.fill` to all four Diodes.
+        // Diode's closed triangle takes the element colour when fill=True, a
+        // colour name when given one, and stays unfilled for fill=False.
+        const rectFill = !('fill' in options) || options.fill === 'False'
+          ? 'none'
+          : options.fill === 'True' ? color : readColor(options.fill);
         let theta = 0;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          theta = Number(options.theta);
+          theta = readTheta(options);
         }
         const c = 76.36753236814713, full = 2 * 76.36753236814713;
         const rectFlip = 'flip' in options, rectReverse = 'reverse' in options;
@@ -3104,7 +3196,7 @@
           body += `<path d="${d}" ${stroke}/>`;
         }
         for (const points of triangles) {
-          body += `<polygon points="${points}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>`;
+          body += `<polygon points="${points}" fill="${rectFill}" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>`;
         }
         const rectInner = (rectFlip || rectReverse)
           ? ` transform="translate(${rectReverse ? full : 0} 0) scale(${rectReverse ? -1 : 1} ${rectFlip ? -1 : 1})"`
@@ -3116,10 +3208,7 @@
           const [bx, by] = tf(corner);
           bounds(bx - 4, by - 4, bx + 4, by + 4);
         }
-        if (name) {
-          names[name] = anchors;
-          namedBoxes[name] = { ...elemBox };
-        }
+        if (name) rememberElement(name, anchors);
         log(`Rectifier: at (${x / 36}, ${-y / 36})`);
         continue;
       }
@@ -3143,8 +3232,7 @@
         if ('anodetype' in options && options.anodetype !== 'plate') throw new Error('DualVacuumTube only supports anodetype="plate".');
         let theta = 0;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          theta = Number(options.theta);
+          theta = readTheta(options);
         }
         const TUBE_W = 1.75 * 36, WIDTH = TUBE_W * 1.5, H = TUBE_W;
         const GRID_W = TUBE_W * 0.4, GRID_GAP = TUBE_W / 9, DOT_R = 0.075 * 36;
@@ -3237,7 +3325,7 @@
             const oy = hints ? hints[1] : (Array.isArray(label.ofst) ? label.ofst[1] : (label.ofst == null ? 0.1 : label.ofst));
             const halign = hints ? hints[2] : 'center', valign = 'center';
             const [lx, ly] = tf([px + ox * 36, py - oy * 36]);
-            const anchor = { left: 'start', center: 'middle', right: 'end' }[label.halign || halign];
+            const anchor = TEXT_ANCHOR[label.halign || halign];
             elements.push(`<text x="${lx}" y="${ly - size}" dominant-baseline="central" text-anchor="${anchor}"${textFill} font-family="sans-serif" font-size="${size}"><tspan x="${lx}" dy="${size}">${labelContent(label.text)}</tspan></text>`);
             return;
           }
@@ -3253,12 +3341,7 @@
           const [bx, by] = tf(corner);
           bounds(bx, by, bx, by);
         }
-        if (name) {
-          names[name] = anchors;
-          namedTypes[name] = type;
-          namedDirs[name] = [1, 0];
-          namedBoxes[name] = { ...elemBox };
-        }
+        if (name) rememberElement(name, anchors, { type, dir: [1, 0] });
         log(`DualVacuumTube: at (${origin[0] / 36}, ${-origin[1] / 36})`);
         continue;
       }
@@ -3275,15 +3358,10 @@
         if (selectedDirection || length !== null || Object.keys(options).some(key => !allowed.includes(key))) {
           throw new Error(`${type} supports at, anchor, theta, color${type === 'NixieTube' ? ', anodes, cathode, anodetype, grid' : ''}${type === 'VacuumTube' ? ', cathode, anodetype, grids' : ''}, heater, split${type === 'Pentode' ? ', strap' : ''}, and labels.`);
         }
-        const bool = (key, fallback) => {
-          if (!(key in options)) return fallback;
-          if (!['True', 'False'].includes(options[key])) throw new Error(`${key} must be True or False.`);
-          return options[key] === 'True';
-        };
+        const bool = optionBool(options);
         let theta = 0;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          theta = Number(options.theta);
+          theta = readTheta(options);
         }
         const split = options.split === undefined ? 'none' : options.split;
         if (!['none', 'left', 'right'].includes(split)) throw new Error('split must be none, left, or right.');
@@ -3428,8 +3506,8 @@
             } else if (hint && hint.ofst) [ox, oy] = hint.ofst;
             const [px, py] = parts.anchors[label.loc];
             const [lx, ly] = tf([px + ox * 36, -py - oy * 36]);
-            const anchorText = { left: 'start', center: 'middle', right: 'end' }[halign];
-            const baseline = valign === 'center' ? 'central' : valign === 'top' ? 'hanging' : 'ideographic';
+            const anchorText = TEXT_ANCHOR[halign];
+            const baseline = TEXT_BASELINE[valign];
             // SegmentText draws at the anchor with a tspan dy of one font size,
             // so the text y attribute sits one line above the anchor.
             const yAttr = ly - size;
@@ -3451,12 +3529,7 @@
           const [bx, by] = tf([cx, cy]);
           bounds(bx, by, bx, by);
         }
-        if (name) {
-          names[name] = anchors;
-          namedTypes[name] = type;
-          namedDirs[name] = [1, 0];
-          namedBoxes[name] = { ...elemBox };
-        }
+        if (name) rememberElement(name, anchors, { type, dir: [1, 0] });
         log(`${type}: at (${origin[0] / 36}, ${-origin[1] / 36})`);
         continue;
       }
@@ -3475,8 +3548,7 @@
         }
         let theta = 0;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          theta = Number(options.theta);
+          theta = readTheta(options);
         }
         // Schemdraw ElementTwoport defaults: width=2.15, unit=1.5,
         // boxpadx=0.2, boxpady=0.2, minw=0.5, tp_termlen=0.5.
@@ -3632,7 +3704,7 @@
         } else throw new Error(`CurrentLabel at must name an element: ${ref}`);
         const number = (key, fallback) => {
           if (!(key in options)) return fallback;
-          if (typeof options[key] !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options[key]) || !(Number(options[key]) >= 0)) throw new Error(`CurrentLabel ${key} must be a positive number.`);
+          if (!isDecimalLiteral(options[key]) || !(Number(options[key]) >= 0)) throw new Error(`CurrentLabel ${key} must be a positive number.`);
           return Number(options[key]) * 36;
         };
         const len = number('length', 2 * 36);
@@ -3787,7 +3859,7 @@
         };
         let padPx = 0.2 * 36;
         if ('pad' in options) {
-          if (typeof options.pad !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.pad)) throw new Error('LoopCurrent pad must be a number.');
+          if (!isDecimalLiteral(options.pad)) throw new Error('LoopCurrent pad must be a number.');
           padPx = Number(options.pad) * 36;
           if (!Number.isFinite(padPx)) throw new Error('LoopCurrent pad is too large.');
         }
@@ -3808,8 +3880,12 @@
         if (options.direction !== undefined && !['cw', 'ccw'].includes(options.direction)) throw new Error('LoopCurrent direction must be cw or ccw.');
         // The backend turns the requested angle into the ellipse's parametric angle.
         const parametric = deg => Math.atan2(rx * Math.sin(deg * Math.PI / 180), ry * Math.cos(deg * Math.PI / 180));
-        const t1 = parametric(theta1), t2 = parametric(theta2);
-        const startT = cw ? t1 : t2, endT = cw ? t2 + 2 * Math.PI : t1 - 2 * Math.PI;
+        // SegmentArc negates the angles in the SVG backend and always draws
+        // the arc from theta2 to theta1, independent of the arrow direction.
+        const t1 = parametric(-theta1), t2 = parametric(-theta2);
+        let t1w = t1;
+        while (t1w < t2) t1w += 2 * Math.PI;
+        const startT = t2, endT = t1w;
         const steps = 72, pts = [];
         for (let i = 0; i <= steps; i++) {
           const t = startT + (endT - startT) * i / steps;
@@ -3817,12 +3893,27 @@
         }
         const d = pts.map(([px, py], i) => `${i ? 'L' : 'M'} ${px.toFixed(3)},${py.toFixed(3)}`).join(' ');
         elements.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round"/>`);
-        // Arrowhead at the end, pointing along the last segment.
-        const [ex, ey] = pts[pts.length - 1], [px, py] = pts[pts.length - 2];
-        const len = Math.hypot(ex - px, ey - py) || 1;
-        const ux = (ex - px) / len, uy = (ey - py) / len;
-        const backX = ex - 9 * ux, backY = ey - 9 * uy;
-        elements.push(`<path d="M ${ex.toFixed(3)},${ey.toFixed(3)} L ${(backX - 2.7 * uy).toFixed(3)},${(backY + 2.7 * ux).toFixed(3)} L ${(backX + 2.7 * uy).toFixed(3)},${(backY - 2.7 * ux).toFixed(3)} Z" fill="${color}" stroke="${color}"/>`);
+        // Arrowhead at the end, pointing along the last segment. Schemdraw's
+        // SegmentArc places the arrow tail one arrow-length beyond the arc end
+        // and then shrinks the head by lw*2; the tip therefore sits 7 px past
+        // the end, with a 9 px long, 5.4 px wide triangle.
+        // SegmentArc draws a cw head at -theta1 and a ccw head at -theta2.
+        // Use the exact parametric point and tangent there instead of the last
+        // sampled segment; the sampled direction is a few tenths of a pixel
+        // off and visibly changes the arrowhead corners.
+        const arrowDeg = cw ? -theta1 : -theta2;
+        const arrowT = parametric(arrowDeg);
+        const ex = cx + rx * Math.cos(arrowT), ey = cy + ry * Math.sin(arrowT);
+        const travel = cw ? 1 : -1;
+        const tx = -rx * Math.sin(arrowT) * travel;
+        const ty = ry * Math.cos(arrowT) * travel;
+        const len = Math.hypot(tx, ty) || 1;
+        const ux = tx / len, uy = ty / len;
+        const arrowTipOffset = 0.25 * 36 - 2, arrowHalfWidth = 0.15 * 36 / 2;
+        const tipX = ex + arrowTipOffset * ux, tipY = ey + arrowTipOffset * uy;
+        // SegmentArc's base vertices land on the arc endpoint: its tail is one
+        // arrow length beyond the end and the head is shrunk by lw*2.
+        elements.push(`<path d="M ${tipX.toFixed(3)},${tipY.toFixed(3)} L ${(ex - arrowHalfWidth * uy).toFixed(3)},${(ey + arrowHalfWidth * ux).toFixed(3)} L ${(ex + arrowHalfWidth * uy).toFixed(3)},${(ey - arrowHalfWidth * ux).toFixed(3)} Z" fill="${color}" stroke="${color}"/>`);
         bounds(cx - rx - 4, cy - ry - 4, cx + rx + 4, cy + ry + 4);
         for (const label of labels) {
           if (label.items || label.halign != null || label.ofst != null || label.rotate !== undefined) throw new Error('LoopCurrent does not support label arguments.');
@@ -3837,11 +3928,7 @@
       if (type === 'SevenSegment') {
         const allowedSS = ['at', 'anchor', 'drop', 'theta', 'flip', 'reverse', 'color', 'decimal', 'digit', 'segcolor', 'tilt', 'labelsegments', 'anode', 'cathode'];
         if (labels.some(label => label.items || label.halign != null || label.ofst != null || label.rotate !== undefined) || Object.keys(options).some(key => !allowedSS.includes(key))) throw new Error('SevenSegment supports decimal, digit, segcolor, tilt, labelsegments, anode, cathode, at, anchor, drop, theta, color, and labels.');
-        const bool = (key, fallback) => {
-          if (!(key in options)) return fallback;
-          if (!['True', 'False'].includes(options[key])) throw new Error(`${key} must be True or False.`);
-          return options[key] === 'True';
-        };
+        const bool = optionBool(options);
         const decimal = bool('decimal', false), anode = bool('anode', false), cathode = bool('cathode', false), labelsegments = bool('labelsegments', true);
         const digit = options.digit === undefined ? '8' : String(options.digit);
         if (Array.from(digit).length !== 1) throw new Error('digit must be a single character.');
@@ -3862,7 +3949,8 @@
           const a = ssReverse ? ({ start: 'end', end: 'start', middle: 'middle' }[anchor] || anchor) : anchor;
           let b = baseline;
           if (ssFlip) b = baseline === 'hanging' ? 'ideographic' : baseline === 'ideographic' ? 'hanging' : (baseline === '' ? 'hanging' : baseline);
-          return `<text x="${lx}" y="${ly}" text-anchor="${a}"${b ? ` dominant-baseline="${b}"` : ''}${textFill} font-family="sans-serif" font-size="${size}">${content}</text>`;
+          return svgText(lx, ly, content,
+            { size, anchor: a, baseline: b, fill: textFill });
         };
         const slots = decimal ? 8 : 7;
         const pins = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((n, i) => ({ side: 'L', num: n, anchor: n, slot: `${slots - i}/${slots}` }));
@@ -3884,8 +3972,13 @@
             const rawEnd = side === 'L' ? [p[0] - 18, p[1]] : side === 'R' ? [p[0] + 18, p[1]] : side === 'T' ? [p[0], p[1] - 18] : [p[0], p[1] + 18];
             const q = ssRefl(p), end = ssRefl(rawEnd);
             leads += `M ${q[0]},${q[1]} L ${end[0]},${end[1]} `;
-            if (side === 'L') texts += ssText(pin.num, -2.7, -z - 2.7, 'end');
-            else if (side === 'R') texts += ssText(pin.num, W + 2.7, -z - 2.7, 'start');
+            // Schemdraw keeps the pin-number offset on the same side of the
+            // pin when the element is flipped; only the pin position mirrors.
+            // Mirroring the offset too moved every number one 2.7px step (5.4px
+            // total) past the pin.
+            const pinLabelDy = ssFlip ? 2.7 : -2.7;
+            if (side === 'L') texts += ssText(pin.num, -2.7, -z + pinLabelDy, 'end');
+            else if (side === 'R') texts += ssText(pin.num, W + 2.7, -z + pinLabelDy, 'start');
             else if (side === 'T') texts += ssText(pin.num, z + 2.7, -HH - 2.7, 'start');
             else texts += ssText(pin.num, z + 2.7, 2.7, 'start', 'hanging');
             anchors[pin.anchor] = end;
@@ -3948,9 +4041,9 @@
         }
         const radians = typeof direction === 'number' ? direction * Math.PI / 180 : 0;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          const degs = ((Number(options.theta) % 360) + 360) % 360;
-          direction = ({ 0: 'right', 90: 'up', 180: 'left', 270: 'down' })[degs] || Number(options.theta);
+          const thetaNow = readTheta(options);
+          const degs = ((thetaNow % 360) + 360) % 360;
+          direction = ({ 0: 'right', 90: 'up', 180: 'left', 270: 'down' })[degs] || thetaNow;
         } else if (selectedDirection) direction = selectedDirection;
         const rad2 = typeof direction === 'number' ? direction * Math.PI / 180 : 0;
         const [dx2, dy2, angle2] = typeof direction === 'number' ? [Math.cos(rad2), -Math.sin(rad2), -direction] : directions[direction];
@@ -3976,19 +4069,20 @@
       }
       if (chipDefinitions[type]) {
         const def = chipDefinitions[type];
+        const typeName = def.name || String(type).replace(/^#ic:/, '');
         const allowedChip = ['at', 'anchor', 'drop', 'theta', 'color', 'preclr', 'preclrinvert', 'size', 'flip', 'reverse'];
-        if (labels.some(label => label.items || label.halign != null || label.rotate !== undefined || ['name', 'in1', 'in2', 'display'].includes(label.loc)) || Object.keys(options).some(key => !allowedChip.includes(key))) throw new Error(`${type} supports at, anchor, drop, theta, color, preclr, preclrinvert, size, flip, reverse, and labels.`);
+        if (labels.some(label => label.items || label.halign != null || label.rotate !== undefined || ['name', 'in1', 'in2', 'display'].includes(label.loc)) || Object.keys(options).some(key => !allowedChip.includes(key))) throw new Error(`${typeName} supports at, anchor, drop, theta, color, preclr, preclrinvert, size, flip, reverse, and labels.`);
         for (const key of ['preclr', 'preclrinvert', 'flip', 'reverse']) if (key in options && key !== 'preclr' && options[key] !== true) throw new Error(`${key} must be specified without a value.`);
         if ('preclr' in options && !['True', 'False'].includes(options.preclr)) throw new Error('preclr must be True or False.');
-        if (('preclr' in options || 'preclrinvert' in options) && !def.preclr) throw new Error(`preclr and preclrinvert cannot be used with ${type}.`);
+        if (('preclr' in options || 'preclrinvert' in options) && !def.preclr) throw new Error(`preclr and preclrinvert cannot be used with ${typeName}.`);
         if ('preclrinvert' in options && !('preclr' in options && options.preclr === 'True')) throw new Error('preclrinvert requires preclr=True.');
         const preclrInvert = 'preclrinvert' in options;
         let width = def.w, height = def.h;
         if ('size' in options) {
           const sizeMatch = /^\(\s*(\d+(?:\.\d+)?|\.\d+)\s+(\d+(?:\.\d+)?|\.\d+)\s*\)$/.exec(typeof options.size === 'string' ? options.size : '');
-          if (!sizeMatch) throw new Error(`${type} size must be specified as size="(width height)".`);
+          if (!sizeMatch) throw new Error(`${typeName} size must be specified as size="(width height)".`);
           width = Number(sizeMatch[1]); height = Number(sizeMatch[2]);
-          if (!(width > 0) || !(height > 0)) throw new Error(`${type} size must be positive.`);
+          if (!(width > 0) || !(height > 0)) throw new Error(`${typeName} size must be positive.`);
         }
         const flip = 'flip' in options, reverse = 'reverse' in options;
         if ('at' in options) [x, y] = atPoint(options.at);
@@ -4069,14 +4163,14 @@
           anchors[key] = [reverse ? W - ax : ax, flip ? -ay : ay];
         }
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          const degrees = ((Number(options.theta) % 360) + 360) % 360;
-          direction = ({ 0: 'right', 90: 'up', 180: 'left', 270: 'down' })[degrees] || Number(options.theta);
+          const thetaNow = readTheta(options);
+          const degrees = ((thetaNow % 360) + 360) % 360;
+          direction = ({ 0: 'right', 90: 'up', 180: 'left', 270: 'down' })[degrees] || thetaNow;
         } else if (selectedDirection) direction = selectedDirection;
         const radians = typeof direction === 'number' ? direction * Math.PI / 180 : 0;
         const [dx2, dy2, angle2] = typeof direction === 'number' ? [Math.cos(radians), -Math.sin(radians), -direction] : directions[direction];
         const placed = placeComponent({ anchors }, [x, y], { direction: [dx2, dy2], anchor: options.anchor === undefined ? null : options.anchor });
-        if ('drop' in options && !Object.prototype.hasOwnProperty.call(placed.anchors, options.drop)) throw new Error(`Unknown ${type} drop: ${options.drop}`);
+        if ('drop' in options && !Object.prototype.hasOwnProperty.call(placed.anchors, options.drop)) throw new Error(`Unknown ${typeName} drop: ${options.drop}`);
         // .anchor() moves the glyph so the named terminal sits at the insertion point.
         const [bodyX, bodyY] = placed.transform(0, 0);
         const geometry = `<path d="M 0,0 L ${W},0 L ${W},${-HH} L 0,${-HH} Z" ${stroke}/><path d="${leads}" ${stroke}/>${shapes}`;
@@ -4088,7 +4182,12 @@
         let body = mirror ? `<g transform="${mirror}">${geometry}</g>` : geometry;
         // A center label still carries lblofst (0.1 unit) on both axes, as in
         // Element._align_label, and flip/reverse mirror that offset.
-        if (def.label && !labels.length) body += `<text x="${W / 2 + (reverse ? -3.6 : 3.6)}" y="${(flip ? HH / 2 : -HH / 2) + (flip ? 3.6 : -3.6)}" text-anchor="middle" dominant-baseline="central"${textFill} font-family="sans-serif" font-size="${labelSize}">${def.label}</text>`;
+        // The center label's lblofst offset is not mirrored by flip/reverse:
+        // Schemdraw keeps it on the same side of the box centre. Mirroring the
+        // sign put the label one font offset on the wrong side of the centre.
+        if (def.label && !labels.length) body += svgText(W / 2 + 3.6,
+          (flip ? HH / 2 : -HH / 2) - 3.6, def.label,
+          { size: labelSize, anchor: 'middle', baseline: 'central', fill: textFill });
         // usize is the label size in points (14 by default); the offset of a
         // one-value label is 0.1 drawing units, which is 3.6 SVG units.
         for (const label of labels) {
@@ -4102,7 +4201,7 @@
           const v = flip ? mirrorV(base[1]) : base[1];
           const fill = label.color ? ` fill="${label.color}"` : textFill;
           const rotate = typeof label.rotate === 'number' ? ` transform="rotate(${-label.rotate} ${lx} ${ly})"` : '';
-          body += `<text x="${lx}" y="${ly}" text-anchor="${{ left: 'start', center: 'middle', right: 'end' }[h]}" dominant-baseline="${v === 'center' ? 'central' : v === 'top' ? 'hanging' : 'ideographic'}"${rotate}${fill} font-family="sans-serif" font-size="${usize}"><tspan x="${lx}" dy="${usize}">${labelContent(label.text)}</tspan></text>`;
+          body += `<text x="${lx}" y="${ly}" text-anchor="${TEXT_ANCHOR[h]}" dominant-baseline="${TEXT_BASELINE[v]}"${rotate}${fill} font-family="sans-serif" font-size="${usize}"><tspan x="${lx}" dy="${usize}">${labelContent(label.text)}</tspan></text>`;
         }
         const texts = pinTexts.map(({ x: tx, y: ty, value, size, h, v, overline }) => {
           // Schemdraw renders Qbar as $\overline{Q}$; its SVG backend emits an
@@ -4110,7 +4209,7 @@
           const content = overline
             ? `<tspan text-decoration="overline">${escapeText(value)}</tspan>`
             : escapeText(value);
-          return `<text x="${tx}" y="${ty}" text-anchor="${{ left: 'start', center: 'middle', right: 'end' }[h]}" dominant-baseline="${v === 'center' ? 'central' : v === 'top' ? 'hanging' : 'ideographic'}"${textFill} font-family="sans-serif" font-size="${size}">${content}</text>`;
+          return `<text x="${tx}" y="${ty}" text-anchor="${TEXT_ANCHOR[h]}" dominant-baseline="${TEXT_BASELINE[v]}"${textFill} font-family="sans-serif" font-size="${size}">${content}</text>`;
         }).join('');
         elements.push(`<g transform="translate(${bodyX} ${bodyY}) rotate(${angle2})">${body}${texts}</g>`);
         const top = flip ? -20 : -HH - 20, bottom = flip ? HH + 20 : 20;
@@ -4120,13 +4219,13 @@
         }
         if (name) names[name] = placed.anchors;
         if ('drop' in options) [x, y] = placed.anchors[options.drop];
-        log(`${type}: pins=${pins.length}`);
+        log(`${typeName}: pins=${pins.length}`);
         continue;
       }
       if (['DE9', 'DB25', 'DA15', 'DC37', 'DD50'].includes(type)) {
         const positive = (key, fallback) => {
           if (!(key in options)) return fallback;
-          if (typeof options[key] !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options[key]) || !(Number(options[key]) > 0)) throw new Error(`${key} must be a positive number.`);
+          if (!isDecimalLiteral(options[key]) || !(Number(options[key]) > 0)) throw new Error(`${key} must be a positive number.`);
           return Number(options[key]) * 36;
         };
         const sp = positive('pinspacing', 21.6), edge = positive('edge', 10.8);
@@ -4219,7 +4318,11 @@
           // Drawn only in the overlay layer below: a background-filled marker must
           // sit above every stroke, so emitting it here as well would double it.
           pinCircles.push([px, py]);
-          if (number) glyph += `<text x="${px}" y="${py - 12.6}" text-anchor="middle" dominant-baseline="ideographic"${textFill} font-family="sans-serif" font-size="9">${num}</text>`;
+          // Schemdraw places pin numbers with SegmentText(fontsize=9, align
+          // bottom), which emits a tspan dy=9 in the SVG. Apply the same
+          // one-font-size shift to the text anchor.
+          if (number) glyph += svgText(px, py - 12.6 + 9, num,
+            { size: 9, anchor: 'middle', baseline: 'ideographic', fill: textFill });
         };
         for (let c = 0; c < cfg.cols.length; c++) {
           const px = edge + c * sp;
@@ -4236,9 +4339,9 @@
           }
         }
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          const degrees = ((Number(options.theta) % 360) + 360) % 360;
-          direction = ({ 0: 'right', 90: 'up', 180: 'left', 270: 'down' })[degrees] || Number(options.theta);
+          const thetaNow = readTheta(options);
+          const degrees = ((thetaNow % 360) + 360) % 360;
+          direction = ({ 0: 'right', 90: 'up', 180: 'left', 270: 'down' })[degrees] || thetaNow;
         } else if (selectedDirection) direction = selectedDirection;
         const radians = typeof direction === 'number' ? direction * Math.PI / 180 : 0;
         const [dx2, dy2, angle2] = typeof direction === 'number' ? [Math.cos(radians), -Math.sin(radians), -direction] : directions[direction];
@@ -4275,7 +4378,7 @@
       if (['CoaxConnect', 'Plug', 'Jack', 'Terminal', 'Jumper'].includes(type)) {
         const positive = (key, fallback) => {
           if (!(key in options)) return fallback;
-          if (typeof options[key] !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options[key]) || !(Number(options[key]) > 0)) throw new Error(`${key} must be a positive number.`);
+          if (!isDecimalLiteral(options[key]) || !(Number(options[key]) > 0)) throw new Error(`${key} must be a positive number.`);
           return Number(options[key]) * 36;
         };
         if ('at' in options) [x, y] = atPoint(options.at);
@@ -4319,9 +4422,9 @@
         }
         for (const label of labels) glyph += `<text x="${labelX}" y="${labelY}" text-anchor="middle" dominant-baseline="central"${textFill} font-family="sans-serif" font-size="${labelSize}">${labelContent(label.text)}</text>`;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          const degrees = ((Number(options.theta) % 360) + 360) % 360;
-          direction = ({ 0: 'right', 90: 'up', 180: 'left', 270: 'down' })[degrees] || Number(options.theta);
+          const thetaNow = readTheta(options);
+          const degrees = ((thetaNow % 360) + 360) % 360;
+          direction = ({ 0: 'right', 90: 'up', 180: 'left', 270: 'down' })[degrees] || thetaNow;
         } else if (selectedDirection) direction = selectedDirection;
         const radians = typeof direction === 'number' ? direction * Math.PI / 180 : 0;
         const [dx2, dy2, angle2] = typeof direction === 'number' ? [Math.cos(radians), -Math.sin(radians), -direction] : directions[direction];
@@ -4366,7 +4469,7 @@
         };
         const positive = (key, fallback) => {
           if (!(key in options)) return fallback;
-          if (typeof options[key] !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options[key]) || !(Number(options[key]) > 0)) throw new Error(`${key} must be a positive number.`);
+          if (!isDecimalLiteral(options[key]) || !(Number(options[key]) > 0)) throw new Error(`${key} must be a positive number.`);
           return Number(options[key]) * 36;
         };
         const n = num('n', 1);
@@ -4388,9 +4491,9 @@
         }
         glyph += `<path d="M ${l},-18 L ${l},${-(slanty - n * dy)}" fill="none" stroke="${color}" stroke-width="${lwbus}" stroke-linecap="round"/>`;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          const degrees = ((Number(options.theta) % 360) + 360) % 360;
-          direction = ({ 0: 'right', 90: 'up', 180: 'left', 270: 'down' })[degrees] || Number(options.theta);
+          const thetaNow = readTheta(options);
+          const degrees = ((thetaNow % 360) + 360) % 360;
+          direction = ({ 0: 'right', 90: 'up', 180: 'left', 270: 'down' })[degrees] || thetaNow;
         } else if (selectedDirection) direction = selectedDirection;
         const radians = typeof direction === 'number' ? direction * Math.PI / 180 : 0;
         const [dx2, dy2, angle2] = typeof direction === 'number' ? [Math.cos(radians), -Math.sin(radians), -direction] : directions[direction];
@@ -4417,11 +4520,7 @@
         continue;
       }
       if (type === 'Relay') {
-        const bool = (key, fallback) => {
-          if (!(key in options)) return fallback;
-          if (!['True', 'False'].includes(options[key])) throw new Error(`${key} must be True or False.`);
-          return options[key] === 'True';
-        };
+        const bool = optionBool(options);
         const switchStyle = options.switch === undefined ? 'spst' : options.switch;
         if (!['spst', 'spdt', 'dpst', 'dpdt'].includes(switchStyle)) throw new Error('Relay switch must be spst, spdt, dpst, or dpdt.');
         const unit = options.unit === undefined ? 2 : Number(options.unit);
@@ -4494,9 +4593,9 @@
         if (link) body += `<path d="M ${linkStart},36 L ${linkEnd},36" fill="none" stroke="${color}" stroke-width="2" stroke-dasharray="2 3.3" stroke-linecap="round"/>`;
         for (const label of labels) body += `<text x="${centerX}" y="13" text-anchor="middle" dominant-baseline="central"${textFill} font-family="sans-serif" font-size="${labelSize}">${labelContent(label.text)}</text>`;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          const degrees = ((Number(options.theta) % 360) + 360) % 360;
-          direction = ({ 0: 'right', 90: 'up', 180: 'left', 270: 'down' })[degrees] || Number(options.theta);
+          const thetaNow = readTheta(options);
+          const degrees = ((thetaNow % 360) + 360) % 360;
+          direction = ({ 0: 'right', 90: 'up', 180: 'left', 270: 'down' })[degrees] || thetaNow;
         } else if (selectedDirection) direction = selectedDirection;
         const radians = typeof direction === 'number' ? direction * Math.PI / 180 : 0;
         const [dx2, dy2, angle2] = typeof direction === 'number' ? [Math.cos(radians), -Math.sin(radians), -direction] : directions[direction];
@@ -4527,15 +4626,11 @@
         continue;
       }
       if (type === 'Optocoupler') {
-        const bool = (key, fallback) => {
-          if (!(key in options)) return fallback;
-          if (!['True', 'False'].includes(options[key])) throw new Error(`${key} must be True or False.`);
-          return options[key] === 'True';
-        };
+        const bool = optionBool(options);
         const box = bool('box', true), base = bool('base', false);
         let boxpad = 0.2;
         if ('boxpad' in options) {
-          if (typeof options.boxpad !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.boxpad) || !(Number(options.boxpad) > 0)) throw new Error('boxpad must be a positive number.');
+          if (!isDecimalLiteral(options.boxpad) || !(Number(options.boxpad) > 0)) throw new Error('boxpad must be a positive number.');
           boxpad = Number(options.boxpad);
         }
         const boxfill = options.boxfill === undefined || options.boxfill === 'none' ? 'none' : readColor(options.boxfill);
@@ -4553,9 +4648,9 @@
         if (base) body += `<path d="M 49.2,27 L 43.8,27 L 43.8,${boxBottom}" ${stroke}/>`;
         for (const label of labels) body += `<text x="${(boxLeft + boxRight) / 2}" y="27" text-anchor="middle" dominant-baseline="central"${textFill} font-family="sans-serif" font-size="${labelSize}">${labelContent(label.text)}</text>`;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          const degrees = ((Number(options.theta) % 360) + 360) % 360;
-          direction = ({ 0: 'right', 90: 'up', 180: 'left', 270: 'down' })[degrees] || Number(options.theta);
+          const thetaNow = readTheta(options);
+          const degrees = ((thetaNow % 360) + 360) % 360;
+          direction = ({ 0: 'right', 90: 'up', 180: 'left', 270: 'down' })[degrees] || thetaNow;
         } else if (selectedDirection) direction = selectedDirection;
         const radians = typeof direction === 'number' ? direction * Math.PI / 180 : 0;
         const [dx2, dy2, angle2] = typeof direction === 'number' ? [Math.cos(radians), -Math.sin(radians), -direction] : directions[direction];
@@ -4593,7 +4688,7 @@
         if (sizeMatch && (!(W > 0) || !(HH > 0))) throw new Error(`${type} size must be positive.`);
         const unitNumber = (key, fallback) => {
           if (!(key in options)) return fallback;
-          if (typeof options[key] !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options[key]) || !Number.isFinite(Number(options[key]))) throw new Error(`${key} must be a non-negative number.`);
+          if (!isDecimalLiteral(options[key]) || !Number.isFinite(Number(options[key]))) throw new Error(`${key} must be a non-negative number.`);
           return Number(options[key]);
         };
         // Schemdraw's Ic `pinspacing` parameter is the default spacing for
@@ -4783,9 +4878,9 @@
           });
         }
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          const degrees = ((Number(options.theta) % 360) + 360) % 360;
-          direction = ({ 0: 'right', 90: 'up', 180: 'left', 270: 'down' })[degrees] || Number(options.theta);
+          const thetaNow = readTheta(options);
+          const degrees = ((thetaNow % 360) + 360) % 360;
+          direction = ({ 0: 'right', 90: 'up', 180: 'left', 270: 'down' })[degrees] || thetaNow;
         } else if (selectedDirection) direction = selectedDirection;
         const radians = typeof direction === 'number' ? direction * Math.PI / 180 : 0;
         const [dx2, dy2, angle2] = typeof direction === 'number' ? [Math.cos(radians), -Math.sin(radians), -direction] : directions[direction];
@@ -4818,10 +4913,10 @@
         const placed = placeComponent({ anchors }, [x, y], { direction: [dx2, dy2], anchor: options.anchor === undefined ? null : options.anchor });
         if ('drop' in options && !Object.prototype.hasOwnProperty.call(placed.anchors, options.drop)) throw new Error(`Unknown ${type} drop: ${options.drop}`);
         const texts = pending.map(({ px, py, value, size, align }) => {
-          const anchor = { left: 'start', center: 'middle', right: 'end' }[align[0]];
+          const anchor = TEXT_ANCHOR[align[0]];
           // Schemdraw's text_tosvg uses the ideographic baseline for
           // valign='bottom' (pin numbers on every side except top).
-          const baseline = align[1] === 'center' ? 'central' : align[1] === 'top' ? 'hanging' : 'ideographic';
+          const baseline = TEXT_BASELINE[align[1]];
           return `<text x="${px}" y="${py}" text-anchor="${anchor}" dominant-baseline="${baseline}"${textFill} font-family="sans-serif" font-size="${size}">${escapeText(value)}</text>`;
         }).join('');
         // The component label sits at the box center (loc='center'), so flip
@@ -4888,11 +4983,7 @@
           if (typeof v !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(v) || !Number.isFinite(Number(v)) || Number(v) <= 0 || Number(v) > max || (integer && !Number.isSafeInteger(Number(v)))) throw new Error(`${key} must be a positive ${integer ? 'integer' : 'number'} within range.`);
           return Number(v);
         };
-        const bool = (key, fallback) => {
-          if (!(key in options)) return fallback;
-          if (!['True', 'False'].includes(options[key])) throw new Error(`${key} must be True or False.`);
-          return options[key] === 'True';
-        };
+        const bool = optionBool(options);
         const anchors = { xy: [0, 0] }, shapes = [], texts = [], pinMarks = [];
         // Reverse mirrors about the element centre; each branch records its own
         // width here (Schemdraw falls back to the bbox centre when the element
@@ -4930,7 +5021,7 @@
           const pinLeft = pinList('pinsleft'), pinRight = pinList('pinsright');
           const fontSize = (key) => {
             if (!(key in options)) return 9;
-            if (typeof options[key] !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options[key]) || !(Number(options[key]) > 0)) throw new Error(`${key} must be a positive number.`);
+            if (!isDecimalLiteral(options[key]) || !(Number(options[key]) > 0)) throw new Error(`${key} must be a positive number.`);
             return Number(options[key]);
           };
           const pinFontLeft = fontSize('pinfontsizeleft'), pinFontRight = fontSize('pinfontsizeright');
@@ -4993,8 +5084,7 @@
         }
         let theta = type === 'Header' ? 0 : selectedDirection ? ({right: 0, up: 90, left: 180, down: -90})[selectedDirection] : typeof direction === 'number' ? direction : ({right: 0, up: 90, left: 180, down: -90})[direction];
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          theta = Number(options.theta);
+          theta = readTheta(options);
         }
         const a = -theta * Math.PI / 180, dx = Math.cos(a), dy = Math.sin(a);
         // Copy the point: `at` may reference a named anchor array that must not
@@ -5071,7 +5161,7 @@
           valign = label.valign || valign;
           const size = label.fontsize === undefined ? labelSize : label.fontsize;
           const [lx, ly] = placed.transform(ax + ox * 36, ay - oy * 36);
-          const align = { left: 'start', center: 'middle', right: 'end' }[halign];
+          const align = TEXT_ANCHOR[halign];
           const baseline = valign === 'top' ? 'hanging' : valign === 'bottom' ? 'ideographic' : 'central';
           const lines = String(label.text).split('\n');
           const spans = lines.map(line => `<tspan x="${lx}" dy="${size}">${labelContent(line)}</tspan>`).join('');
@@ -5120,12 +5210,12 @@
         }
         let ndy = 0.6 * 36;
         if ('dy' in options) {
-          if (typeof options.dy !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.dy) || !(Number(options.dy) > 0)) throw new Error('OrthoLines dy must be a positive number.');
+          if (!isDecimalLiteral(options.dy) || !(Number(options.dy) > 0)) throw new Error('OrthoLines dy must be a positive number.');
           ndy = Number(options.dy) * 36;
         }
         let xstart = null;
         if ('xstart' in options) {
-          if (typeof options.xstart !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.xstart) || Number(options.xstart) < 0 || Number(options.xstart) > 1) throw new Error('OrthoLines xstart must be between 0 and 1.');
+          if (!isDecimalLiteral(options.xstart) || Number(options.xstart) < 0 || Number(options.xstart) > 1) throw new Error('OrthoLines xstart must be between 0 and 1.');
           xstart = Number(options.xstart);
         }
         if ('at' in options) [x, y] = atPoint(options.at);
@@ -5253,17 +5343,14 @@
           }
           ha = label.halign || ha;
           if (!['left', 'right', 'center'].includes(ha)) throw new Error(`Invalid label halign: ${ha}`);
-          const anchor = { left: 'start', right: 'end', center: 'middle' }[ha];
+          const anchor = TEXT_ANCHOR[ha];
           const baseline = va === 'top' ? 'hanging' : va === 'bottom' ? 'auto' : 'central';
           const visible = label.text.startsWith('$') && label.text.endsWith('$') ? label.text.replace(/[$_{}]/g, '') : label.text;
           const width = Math.max(12, Array.from(visible).length * 10);
           bounds(lx - (ha === 'right' ? width : ha === 'center' ? width / 2 : 0), ly - 18, lx + (ha === 'left' ? width : ha === 'center' ? width / 2 : 0), ly + 18);
           elements.push(`<text x="${lx}" y="${ly}" text-anchor="${anchor}" dominant-baseline="${baseline}"${textFill} font-family="sans-serif" font-size="${labelSize}">${labelContent(label.text)}</text>`);
         }
-        if (name) {
-          names[name] = anchors;
-          namedBoxes[name] = { ...elemBox };
-        }
+        if (name) rememberElement(name, anchors);
         [x, y] = end;
         if ('hold' in options) [x, y, direction] = previousState;
         log(`Wire: shape=${wireShape}`);
@@ -5282,11 +5369,7 @@
           if (typeof options[key] !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options[key]) || !Number.isFinite(Number(options[key])) || (positive && Number(options[key]) <= 0)) throw new Error(`${key} must be a finite positive number.`);
           return Number(options[key]) * (scale ? 36 : 1);
         };
-        const boolOpt = (key, fallback) => {
-          if (!(key in options)) return fallback;
-          if (!['True', 'False'].includes(options[key])) throw new Error(`${key} must be True or False.`);
-          return options[key] === 'True';
-        };
+        const boolOpt = optionBool(options);
         const colorOpt = (key, fallback) => {
           if (options[key] === undefined) return fallback;
           if (options[key] === 'bg') return 'white';
@@ -5324,8 +5407,7 @@
         // Transform port.
         let meterTheta = 0;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          meterTheta = Number(options.theta);
+          meterTheta = readTheta(options);
         } else if (selectedDirection) {
           meterTheta = ({ right: 0, up: 90, left: 180, down: 270 })[selectedDirection];
         }
@@ -5460,7 +5542,11 @@
           if (label.items || label.halign != null || label.ofst != null || label.rotate !== undefined || !['name', 'in1', 'in2', 'display'].includes(label.loc) || !Object.prototype.hasOwnProperty.call(definition.anchors, label.loc)) throw new Error(`${type} label loc must be ${digital ? 'name, in1, in2, or display' : 'name, in1, or in2'}.`);
           const [localX, localY] = definition.anchors[label.loc];
           const size = label.fontsize === undefined ? (label.loc === 'display' ? (labelSizeSet ? labelSize : 11) : labelSize) : label.fontsize;
-          const [lx, ty] = placed.transform(localX, localY - (label.loc === 'in1' || label.loc === 'in2' ? inputRad + 3.6 : 3.6));
+          // Schemdraw's _place_label() uses the (already flipped/reversed)
+          // anchor plus the LabelHint offset, then draws through transform().
+          // put() applies Element._flipreverse() to the local point before the
+          // same transform, so labels follow flip/reverse like the anchors.
+          const [lx, ty] = placed.put([localX, localY - (label.loc === 'in1' || label.loc === 'in2' ? inputRad + 3.6 : 3.6)]);
           const width = Math.max(size, Array.from(label.text).length * size * .75);
           bounds(lx - width / 2, ty - size * 1.2, lx + width / 2, ty + size * .3);
           elements.push(`<text x="${lx}" y="${ty}" text-anchor="middle" dominant-baseline="auto" fill="${label.color || color}" font-family="sans-serif" font-size="${size}">${labelContent(label.text)}</text>`);
@@ -5507,7 +5593,7 @@
       if ('flip' in options && !['Opamp', 'Zener', 'LED', 'Diac', 'Fuse', 'Dot', 'Gap', 'Battery', 'BatteryCell', 'BatteryDouble', 'SourceI', 'Potentiometer', 'Rshunt', 'SCR', 'Triac', 'Ground', 'GroundSignal', 'GroundChassis', 'Vdd', 'Vss', 'NoConnect', 'CurrentMirror', 'VoltageMirror', 'Breaker', 'Inductor2', 'CPE', 'Nullator', 'Norator', 'Memristor2', 'ResistorVar', 'Capacitor2', 'ResistorVarIEC', 'ResistorVarIEEE', 'PotentiometerIEC', 'PotentiometerIEEE', 'FuseIEC', 'FuseIEEE', 'DiodeTunnel', 'DiodeTVS', 'DiodeShockley', 'Josephson', 'Photoresistor', 'PhotoresistorBox', 'PhotoresistorIEC', 'PhotoresistorIEEE', 'Coax', 'Triax', 'Motor', 'BusLine', 'DataBusLine', ...transistors, ...Object.keys(twoTerminalParts), ...logicGateTypes, 'SwitchRotary', 'SwitchDIP', 'Antenna', 'AntennaLoop', 'AntennaLoop2', 'Speaker', 'Mic', 'AudioJack', "OutletA","OutletB","OutletC","OutletD","OutletE","OutletF","OutletG","OutletH","OutletI","OutletJ","OutletK","OutletL", 'Tag', 'Label', 'Arrowhead', 'DotDotDot', ...DSP_TYPES].includes(type)) throw new Error(`${type} does not support flip.`);
       let zoom = 1;
       if ('scale' in options) {
-        if (typeof options.scale !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.scale) || !(Number(options.scale) > 0)) throw new Error('scale must be a finite positive number.');
+        if (!isDecimalLiteral(options.scale) || !(Number(options.scale) > 0)) throw new Error('scale must be a finite positive number.');
         zoom = Number(options.scale);
       }
       let shift = 0;
@@ -5571,7 +5657,7 @@
       if (type === 'Coax') {
         const positive = (key, fallback) => {
           if (!(key in options)) return fallback;
-          if (typeof options[key] !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options[key]) || !(Number(options[key]) > 0)) throw new Error(`${key} must be a positive number.`);
+          if (!isDecimalLiteral(options[key]) || !(Number(options[key]) > 0)) throw new Error(`${key} must be a positive number.`);
           return Number(options[key]) * 36;
         };
         coaxRadius = positive('radius', 10.8);
@@ -5583,7 +5669,7 @@
       if (type === 'Triax') {
         const positive = (key, fallback) => {
           if (!(key in options)) return fallback;
-          if (typeof options[key] !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options[key]) || !(Number(options[key]) >= 0)) throw new Error(`${key} must be a non-negative number.`);
+          if (!isDecimalLiteral(options[key]) || !(Number(options[key]) >= 0)) throw new Error(`${key} must be a non-negative number.`);
           return Number(options[key]) * 36;
         };
         triaxLead = positive('leadlen', 21.6);
@@ -5594,7 +5680,7 @@
       }
       let busLw = 4;
       if (type === 'BusLine' && 'lw' in options) {
-        if (typeof options.lw !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.lw) || !(Number(options.lw) > 0)) throw new Error('lw must be a positive number.');
+        if (!isDecimalLiteral(options.lw) || !(Number(options.lw) > 0)) throw new Error('lw must be a positive number.');
         busLw = Number(options.lw);
       }
       let tapH = 0.72 * 36;
@@ -5607,7 +5693,7 @@
       const sy = 'flip' in options ? -1 : 1;
       if ('theta' in options) {
         if (type === 'Dot') throw new Error(`${type} does not support theta.`);
-        if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
+        direction = readTheta(options);
       }
       if ('length' in options) {
         if (length !== null) throw new Error('Only one length may be specified.');
@@ -5619,11 +5705,7 @@
       const atPlacement = 'at' in options ? [x, y] : null;
       let definition = componentDefinitions[type];
       if (definition && definition.analog) {
-        const bool = (key, fallback) => {
-          if (!(key in options)) return fallback;
-          if (!['True', 'False'].includes(options[key])) throw new Error(`${key} must be True or False.`);
-          return options[key] === 'True';
-        };
+        const bool = optionBool(options);
         const bulk = bool('bulk', false), offsetGate = bool('offset_gate', true), sourceArrow = bool('source_arrow', true);
         const gateY = offsetGate ? (type === 'AnalogPFet' ? 18 : 42) : 30;
         const anchors = {
@@ -5843,13 +5925,7 @@
           bounds(tx - (anchor === 'start' ? 0 : anchor === 'end' ? width : width / 2), yAttr - labelSize, tx + (anchor === 'end' ? 0 : anchor === 'start' ? width : width / 2), yAttr + (lines.length + 1) * labelSize);
           elements.push(`<text x="${tx}" y="${yAttr}" text-anchor="${anchor}" dominant-baseline="${baseline}"${textFill} font-family="sans-serif" font-size="${labelSize}">${spans}</text>`);
         }
-        if (name) {
-          names[name] = anchors;
-          namedBoxes[name] = { ...elemBox };
-          namedTypes[name] = type;
-          namedDirs[name] = [dx, dy];
-          namedReversed[name] = 'reverse' in options;
-        }
+        if (name) rememberElement(name, anchors, { type, dir: [dx, dy], reversed: 'reverse' in options });
         [x, y] = anchors[drop];
         if (heldState) [x, y, direction] = heldState;
         log(`${type}: drop=${drop}`);
@@ -5877,7 +5953,7 @@
           const lx = x + bx + ox, ly = y + by + oy;
           if (!Number.isFinite(lx) || !Number.isFinite(ly)) throw new Error('Dot label position is too large.');
           const align = label.halign || defaultAlign;
-          const anchor = { left: 'start', center: 'middle', right: 'end' }[align];
+          const anchor = TEXT_ANCHOR[align];
           const visible = label.text.startsWith('$') && label.text.endsWith('$') ? label.text.replace(/[$_{}]/g, '') : label.text;
           const width = Math.max(12, Array.from(visible).length * 10);
           bounds(lx - (align === 'right' ? width : align === 'center' ? width / 2 : 0), ly - 18,
@@ -5910,8 +5986,7 @@
         // symbol and its anchors with it.
         let opampTheta = 0;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          opampTheta = Number(options.theta);
+          opampTheta = readTheta(options);
         } else if (selectedDirection) {
           opampTheta = ({ right: 0, up: 90, left: 180, down: -90 })[selectedDirection];
         }
@@ -5985,8 +6060,8 @@
           const ly = anchorPoint[1] + sx * lsa + sy * lca;
           const halign = label.halign || (hint ? hint[2] : 'center');
           const valign = label.valign || (hint ? hint[3] : 'center');
-          const anchorText = { left: 'start', center: 'middle', right: 'end' }[halign];
-          const baseline = valign === 'center' ? 'central' : valign === 'top' ? 'hanging' : 'ideographic';
+          const anchorText = TEXT_ANCHOR[halign];
+          const baseline = TEXT_BASELINE[valign];
           const lines = String(label.text).split('\n');
           const yAttr = valign === 'center' ? ly - (lines.length + 1) / 2 * size
             : valign === 'top' ? ly - size
@@ -5997,10 +6072,7 @@
           bounds(lx - w, yAttr - size, lx + w, yAttr + (lines.length + 1) * size);
           elements.push(`<text x="${lx}" y="${yAttr}" text-anchor="${anchorText}" dominant-baseline="${baseline}"${label.color ? ` fill="${label.color}"` : textFill} font-family="sans-serif" font-size="${size}">${spans}</text>`);
         }
-        if (name) {
-          names[name] = anchors;
-          namedBoxes[name] = { ...elemBox };
-        }
+        if (name) rememberElement(name, anchors);
         [x, y] = anchors[definition.defaultDrop];
         direction = 'right';
         if ('hold' in options) [x, y, direction] = previousState;
@@ -6099,19 +6171,14 @@
         const tagLeft = type === 'Tag' && selectedDirection === 'left';
         const num = (key, fallback, positive = true) => {
           if (!(key in options)) return fallback * 36;
-          if (typeof options[key] !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options[key]) || !(Number(options[key]) > 0)) throw new Error(`${key} must be a positive number.`);
+          if (!isDecimalLiteral(options[key]) || !(Number(options[key]) > 0)) throw new Error(`${key} must be a positive number.`);
           return Number(options[key]) * 36;
         };
-        const boolOpt = (key, fallback) => {
-          if (!(key in options)) return fallback;
-          if (!['True', 'False'].includes(options[key])) throw new Error(`${key} must be True or False.`);
-          return options[key] === 'True';
-        };
+        const boolOpt = optionBool(options);
         if ('at' in options) [x, y] = atPoint(options.at);
         let theta = 0;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          theta = Number(options.theta);
+          theta = readTheta(options);
         }
         const sx = ('reverse' in options && type !== 'Tag') ? -1 : 1, sy2 = 'flip' in options ? -1 : 1;
         const tf = `translate(${x} ${y})` + (theta ? ` rotate(${-theta})` : '') + ((sx !== 1 || sy2 !== 1) ? ` scale(${sx} ${sy2})` : '');
@@ -6164,8 +6231,8 @@
             // Tag._element_defaults sets fontsize=12, which overrides the
             // drawing's `config: fontsize` just as Schemdraw's ChainMap does.
             const size = label.fontsize === undefined ? 12 : label.fontsize;
-            const anchor = { left: 'start', center: 'middle', right: 'end' }[placement.halign];
-            const baseline = placement.valign === 'center' ? 'central' : placement.valign === 'top' ? 'hanging' : 'ideographic';
+            const anchor = TEXT_ANCHOR[placement.halign];
+            const baseline = TEXT_BASELINE[placement.valign];
             const yAttr = placement.valign === 'center' ? ly - (lines.length + 1) / 2 * size
               : placement.valign === 'top' ? ly - size
                 : ly - lines.length * size;
@@ -6222,8 +6289,7 @@
         if ('at' in options) [x, y] = atPoint(options.at);
         let theta = 0;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          theta = Number(options.theta);
+          theta = readTheta(options);
         }
         const sx = 'reverse' in options ? -1 : 1, sy2 = 'flip' in options ? -1 : 1;
         const def = buildOutlet(type, plug);
@@ -6298,23 +6364,18 @@
         // (length/ringlen/tiplen/sleeveheight/…) drive the geometry, and the
         // anchors are reported in drawing units as Schemdraw does.
         if (selectedDirection || length !== null || Object.keys(options).some(key => !['at', 'color', 'hold', 'theta', 'flip', 'reverse', 'ring', 'switch', 'ringswitch', 'dots', 'open', 'radius'].includes(key))) throw new Error('AudioJack supports at, color, hold, theta, flip, reverse, ring, switch, ringswitch, dots, open, radius, and labels.');
-        const jackBool = (key, fallback) => {
-          if (!(key in options)) return fallback;
-          if (!['True', 'False'].includes(options[key])) throw new Error(`${key} must be True or False.`);
-          return options[key] === 'True';
-        };
+        const jackBool = optionBool(options);
         const ring = jackBool('ring', false), ringSwitch = jackBool('ringswitch', false), dots = jackBool('dots', true), sw = jackBool('switch', false);
         const openJack = jackBool('open', true);
         let r = 0.075;
         if ('radius' in options) {
-          if (typeof options.radius !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.radius) || !(Number(options.radius) > 0)) throw new Error('radius must be a positive number.');
+          if (!isDecimalLiteral(options.radius) || !(Number(options.radius) > 0)) throw new Error('radius must be a positive number.');
           r = Number(options.radius);
         }
         if ('at' in options) [x, y] = atPoint(options.at);
         let theta = 0;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          theta = Number(options.theta);
+          theta = readTheta(options);
         }
         const P = 36, fill = openJack ? 'white' : 'none';
         const len = 2.0, ringlen = .75, tiplen = .55, swidth = .2, sleeveheight = 1.0;
@@ -6394,8 +6455,8 @@
           const [lx, ly] = toWorldFrame(placement.x, placement.y);
           const lines = String(label.text).split('\n');
           const size = label.fontsize === undefined ? labelSize : label.fontsize;
-          const anchor = { left: 'start', center: 'middle', right: 'end' }[placement.halign];
-          const baseline = placement.valign === 'center' ? 'central' : placement.valign === 'top' ? 'hanging' : 'ideographic';
+          const anchor = TEXT_ANCHOR[placement.halign];
+          const baseline = TEXT_BASELINE[placement.valign];
           const yAttr = placement.valign === 'center' ? ly - (lines.length + 1) / 2 * size
             : placement.valign === 'top' ? ly - size
               : ly - lines.length * size;
@@ -6427,8 +6488,7 @@
         if ('at' in options) [x, y] = atPoint(options.at);
         let theta = 0;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          theta = Number(options.theta);
+          theta = readTheta(options);
         }
         const sx = 'reverse' in options ? -1 : 1, sy2 = 'flip' in options ? -1 : 1;
         // Ported from schemdraw/elements/misc.py with its own constants:
@@ -6467,8 +6527,8 @@
           const [lx, ly] = toWorld(placement.x, placement.y);
           const lines = String(label.text).split('\n');
           const size = label.fontsize === undefined ? labelSize : label.fontsize;
-          const anchor = { left: 'start', center: 'middle', right: 'end' }[placement.halign];
-          const baseline = placement.valign === 'center' ? 'central' : placement.valign === 'top' ? 'hanging' : 'ideographic';
+          const anchor = TEXT_ANCHOR[placement.halign];
+          const baseline = TEXT_BASELINE[placement.valign];
           const yAttr = placement.valign === 'center' ? ly - (lines.length + 1) / 2 * size
             : placement.valign === 'top' ? ly - size
               : ly - lines.length * size;
@@ -6506,8 +6566,7 @@
         }[type];
         let theta = 0;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          theta = Number(options.theta);
+          theta = readTheta(options);
         }
         // Local bbox from Schemdraw's get_bbox() (drawing units, y up).
         const glyphBox = {
@@ -6533,8 +6592,8 @@
           const [lx, ly] = toWorld(placement.x, placement.y);
           const lines = String(label.text).split('\n');
           const size = label.fontsize === undefined ? labelSize : label.fontsize;
-          const anchor = { left: 'start', center: 'middle', right: 'end' }[placement.halign];
-          const baseline = placement.valign === 'center' ? 'central' : placement.valign === 'top' ? 'hanging' : 'ideographic';
+          const anchor = TEXT_ANCHOR[placement.halign];
+          const baseline = TEXT_BASELINE[placement.valign];
           const yAttr = placement.valign === 'center' ? ly - (lines.length + 1) / 2 * size
             : placement.valign === 'top' ? ly - size
               : ly - lines.length * size;
@@ -6575,17 +6634,14 @@
         else body = 'M -6.75,6.75 L 6.75,-6.75 M -6.75,-6.75 L 6.75,6.75';
         let theta = 0;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          theta = Number(options.theta);
+          theta = readTheta(options);
         }
         const sx = 'reverse' in options ? -1 : 1, sy2 = 'flip' in options ? -1 : 1;
         const tf = `translate(${x} ${y})` + (theta ? ` rotate(${-theta})` : '') + ((sx !== 1 || sy2 !== 1) ? ` scale(${sx} ${sy2})` : '');
         elements.push(`<g transform="${tf}"><path d="${body}" ${stroke}/></g>`);
         // Labels follow Schemdraw's default side: above for grounds/Vdd, below for Vss/NoConnect.
-        const ext = type === 'Vdd' ? [-14.4, 0] : type === 'Vss' ? [0, 14.4] : type === 'NoConnect' ? [-6.75, 6.75] : type === 'Ground' ? [0, lead + 8.64] : [0, 23.4];
-        const xext = type === 'GroundChassis' ? [-13.5, 6.75] : (type === 'Ground' || type === 'GroundSignal') ? [-9, 9] : [-6.75, 6.75];
-        const rotalign = [['center', 'bottom'], ['right', 'bottom'], ['right', 'center'], ['right', 'top'],
-          ['center', 'top'], ['left', 'top'], ['left', 'center'], ['left', 'bottom']];
+        const [ext, xext] = groundExtents(type, lead);
+        const rotalign = LABEL_ROTALIGN;
         // Mirror the symbol extents for flip/reverse before placing labels.
         const extF = sy2 === -1 ? [-ext[1], -ext[0]] : ext;
         const xextF = sx === -1 ? [-xext[1], -xext[0]] : xext;
@@ -6603,8 +6659,8 @@
           else if (loc === 'left') th += 90;
           else if (loc === 'right') th += 270;
           const sector = Math.round((((th % 360) + 360) % 360) / 45) % 8;
-          let anchor = { left: 'start', center: 'middle', right: 'end' }[rotalign[sector][0]];
-          if (label.halign) anchor = { left: 'start', center: 'middle', right: 'end' }[label.halign];
+          let anchor = TEXT_ANCHOR[rotalign[sector][0]];
+          if (label.halign) anchor = TEXT_ANCHOR[label.halign];
           const baseline = rotalign[sector][1] === 'top' ? ' dominant-baseline="hanging"'
             : rotalign[sector][1] === 'center' ? ' dominant-baseline="central"' : '';
           const rad = theta * Math.PI / 180, cosT = Math.cos(rad), sinT = Math.sin(rad);
@@ -6646,19 +6702,14 @@
         // Schemdraw's Element accepts theta / direction for these symbols.
         let swTheta = 0;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          swTheta = Number(options.theta);
+          swTheta = readTheta(options);
         } else if (selectedDirection) {
           swTheta = ({ right: 0, up: 90, left: 180, down: 270 })[selectedDirection];
         }
-        const gateBool2 = (key, fallback) => {
-          if (!(key in options)) return fallback;
-          if (!['True', 'False'].includes(options[key])) throw new Error(`${key} must be True or False.`);
-          return options[key] === 'True';
-        };
+        const gateBool2 = optionBool(options);
         const positive = (key, fallback) => {
           if (!(key in options)) return fallback;
-          if (typeof options[key] !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(options[key]) || !(Number(options[key]) > 0)) throw new Error(`${key} must be a positive number.`);
+          if (!isDecimalLiteral(options[key]) || !(Number(options[key]) > 0)) throw new Error(`${key} must be a positive number.`);
           return Number(options[key]) * 36;
         };
         const count = (key, fallback) => {
@@ -6781,8 +6832,7 @@
           : ({ right: 0, up: 90, left: 180, down: 270 })[direction];
         let theta;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          theta = Number(options.theta);
+          theta = readTheta(options);
         } else if (selectedDirection) {
           theta = ({ right: 0, up: 90, left: 180, down: 270 })[selectedDirection];
         } else {
@@ -6846,8 +6896,8 @@
           const yAttr = placement.valign === 'center' ? ly - (lines.length + 1) / 2 * size
             : placement.valign === 'top' ? ly - size
               : ly - lines.length * size;
-          const anchor = { left: 'start', center: 'middle', right: 'end' }[placement.halign];
-          const baseline = placement.valign === 'center' ? 'central' : placement.valign === 'top' ? 'hanging' : 'ideographic';
+          const anchor = TEXT_ANCHOR[placement.halign];
+          const baseline = TEXT_BASELINE[placement.valign];
           const spans = lines.map(line => `<tspan x="${lx}" dy="${size}">${labelContent(line)}</tspan>`).join('');
           const visible = label.text.startsWith('$') && label.text.endsWith('$') ? label.text.replace(/[$_{}]/g, '') : label.text;
           const width = Math.max(12, Array.from(visible).length * size * 0.71);
@@ -6865,11 +6915,7 @@
         // Schemdraw records `xy` from Transform(0,0), i.e. the unreflected
         // local origin after the anchor shift.
         placedAnchors.xy = tfFrame([0, 0]);
-        if (name) {
-          names[name] = placedAnchors;
-          namedTypes[name] = type;
-          namedBoxes[name] = { ...elemBox };
-        }
+        if (name) rememberElement(name, placedAnchors, { type });
         if (dropPoint) [x, y] = tf(dropPoint);
         // Element._place keeps dwgtheta for the drop unless the element itself
         // was given a direction or theta (flow.Box defaults theta to 0).
@@ -6888,8 +6934,7 @@
         if ('at' in options) [x, y] = atPoint(options.at);
         const sx = 'reverse' in options ? -1 : 1, sy = 'flip' in options ? -1 : 1;
         if ('theta' in options) {
-          if (typeof options.theta !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(options.theta) || !Number.isFinite(Number(options.theta))) throw new Error('theta must be a finite number.');
-          direction = Number(options.theta);
+          direction = readTheta(options);
         } else if (selectedDirection) direction = selectedDirection;
         else direction = 'right';
         const radians = typeof direction === 'number' ? direction * Math.PI / 180 : 0;
@@ -6966,8 +7011,8 @@
           const placement = localLabelPlacement(hinted, localBox, thetaDegrees, 'top', 0.1, anchorUnits);
           const [tx, ty] = toWorldFrame([placement.x * 36, -placement.y * 36]);
           const size = hinted.fontsize === undefined ? labelSize : hinted.fontsize;
-          const anchor = { left: 'start', center: 'middle', right: 'end' }[placement.halign];
-          const baseline = placement.valign === 'center' ? 'central' : placement.valign === 'top' ? 'hanging' : 'ideographic';
+          const anchor = TEXT_ANCHOR[placement.halign];
+          const baseline = TEXT_BASELINE[placement.valign];
           const lines = String(label.text).split('\n');
           const yAttr = placement.valign === 'center' ? ty - (lines.length + 1) / 2 * size
             : placement.valign === 'top' ? ty - size
@@ -6980,10 +7025,7 @@
           elements.push(`<text x="${tx}" y="${yAttr}" text-anchor="${anchor}" dominant-baseline="${baseline}"${transform}${hinted.color ? ` fill="${hinted.color}"` : textFill} font-family="sans-serif" font-size="${size}">${spans}</text>`);
         }
         if (contacts) for (const key of ['a', 'b', 'c']) whiteMarker(anchors[key][0], anchors[key][1], 4.32, color);
-        if (name) {
-          names[name] = anchors;
-          namedBoxes[name] = { ...elemBox };
-        }
+        if (name) rememberElement(name, anchors);
         [x, y] = anchors.b;
         log(`SwitchSpdt2: at (${x / 36}, ${-y / 36})`);
         if ('hold' in options) [x, y, direction] = previousState;
@@ -7232,7 +7274,11 @@
         const c = length / 2 + shiftOffset, first = c - 3.24, second = c + 3.24;
         path = `M 0,0 L ${first},0 M ${second},0 L ${length},0`;
         let glyph = `<path d="M ${first},${-9 * sy} L ${first},${9 * sy} M ${second + 0.68},${9.56 * sy} a 4.86 11.25 0 0 ${sy === 1 ? 1 : 0} 0 ${-19.12 * sy}" ${stroke}/>`;
-        if (polar) glyph += `<text x="${c - 11.016}" y="${-20.48 * sy}" text-anchor="middle" dominant-baseline="central"${textFill} font-family="sans-serif" font-size="${labelSize}">+</text>`;
+        // Schemdraw's SegmentText for the polar marker carries a tspan dy equal
+        // to the font size; the SVG baseline is therefore one line below the
+        // text anchor. Keep the same offset instead of using the raw anchor.
+        if (polar) glyph += svgText(c - 11.016, (-20.48 + labelSize) * sy, '+',
+          { size: labelSize, anchor: 'middle', baseline: 'central', fill: textFill });
         shapeExtra = 'reverse' in options ? `<g transform="translate(${2 * c} 0) scale(-1 1)">${glyph}</g>` : glyph;
       }
       if (type === 'DiodeTunnel') {
@@ -7356,9 +7402,8 @@
           return `<path d="M ${fx},${fy} L ${tipX},${tipY}" ${stroke}/><path d="M ${tipX},${tipY} L ${bx - 3.6 * uy},${by + 3.6 * ux} L ${bx + 3.6 * uy},${by - 3.6 * ux} Z" fill="${color}"/>`;
         };
         let glyph = `<path d="M 0,0 L ${a},0 L ${diagL},${barY} L ${diagR},${barY} L ${b},0 L ${length},0 M ${barA},${barY} L ${barB},${barY} M ${c},${barY} L ${c},${baseY}" ${stroke}/>`;
-        // Schemdraw 0.22 reversed the emitter arrow on BjtNpn2/BjtPnp2 (and
-        // inherited BjtPnp2c2). Keep the 0.21 orientation until the upstream
-        // fix lands; see reference/version_pins.json.
+        // Schemdraw reversed these arrows in 0.22 (commit 46633e4e89); PR #133
+        // (merge 761f92d6) restored the correct orientation. Match that master.
         glyph += type === 'BjtNpn2' ? arrow(diagL, barY, a, 0) : arrow(b, 0, diagR, barY);
         if (type === 'BjtPnp2c2') {
           // Second collector: a short diagonal from the C2 tap to the base bar.
@@ -7862,8 +7907,8 @@
           ][Math.round(th / 45) % 8];
           const halign = hinted.halign || rotalign[0];
           const valign = hinted.valign || rotalign[1];
-          const anchor = { left: 'start', center: 'middle', right: 'end' }[halign];
-          const baseline = valign === 'center' ? 'central' : valign === 'top' ? 'hanging' : 'ideographic';
+          const anchor = TEXT_ANCHOR[halign];
+          const baseline = TEXT_BASELINE[valign];
           const size = label.fontsize === undefined ? labelSize : label.fontsize;
           const items = label.items;
           const n = items.length;
@@ -7993,10 +8038,8 @@
           // top/bottom labels (params['_shift_magnitude']).
           if (labelLoc === 'top' || labelLoc === 'bottom') ox += shiftOffset;
           const th = ((thetaDeg + (labelLoc === 'left' ? 90 : labelLoc === 'bottom' ? 180 : labelLoc === 'right' ? 270 : 0)) % 360 + 360) % 360;
-          const rotalign = labelLoc === 'center' ? ['center', 'center'] : [
-            ['center', 'bottom'], ['right', 'bottom'], ['right', 'center'], ['right', 'top'],
-            ['center', 'top'], ['left', 'top'], ['left', 'center'], ['left', 'bottom']
-          ][Math.round(th / 45) % 8];
+          const rotalign = labelLoc === 'center' ? ['center', 'center']
+            : LABEL_ROTALIGN[Math.round(th / 45) % 8];
           const halign = hinted.halign || rotalign[0];
           const valign = hinted.valign || rotalign[1];
           const localX = ax + ox, localY = -(ay + oy);
@@ -8004,8 +8047,8 @@
           const wy = y + dy * localX + dx * localY;
           const lines = String(label.text).split('\n');
           const size = label.fontsize === undefined ? labelSize : label.fontsize;
-          const anchor = { left: 'start', center: 'middle', right: 'end' }[halign];
-          const baseline = valign === 'center' ? 'central' : valign === 'top' ? 'hanging' : 'ideographic';
+          const anchor = TEXT_ANCHOR[halign];
+          const baseline = TEXT_BASELINE[valign];
           const yAttr = valign === 'center' ? wy - (lines.length + 1) / 2 * size
             : valign === 'top' ? wy - size
               : wy - lines.length * size;
@@ -8097,7 +8140,7 @@
           const len = Math.hypot(ox, oy);
           if (len > 0) { lx += ox / len * half; ly += oy / len * half; }
         }
-        if (label.halign) anchor = { left: 'start', center: 'middle', right: 'end' }[label.halign];
+        if (label.halign) anchor = TEXT_ANCHOR[label.halign];
         if (label.valign) {
           // The text baseline is set below; `bottom` is the SVG default.
         }
@@ -8168,11 +8211,7 @@
           if (key === 'start' || key === 'end' || key === 'center') continue;
           anchors[key] = local(lx, ly);
         }
-        names[name] = anchors;
-        namedTypes[name] = type;
-        namedDirs[name] = [dx, dy];
-        namedBoxes[name] = { ...elemBox };
-        namedReversed[name] = 'reverse' in options;
+        rememberElement(name, anchors, { type, dir: [dx, dy], reversed: 'reverse' in options });
       }
       log(`${type}: ${arbitraryAngle ? 'theta=' + direction : direction}${labels.length ? ', labels: ' + labels.map(l => l.items ? l.items.join(', ') : l.text).join(', ') : ''}`);
       x = endX; y = endY;
@@ -8188,9 +8227,11 @@
   // particular, braces in math labels such as "$R_{in}$" are not block braces.
   function splitDocument(source) {
     if (typeof source !== 'string') throw new TypeError('source must be a string.');
-    const circuits = [], subs = Object.create(null);
+    const circuits = [], subs = Object.create(null), partSources = [];
     let lines = null, depth = 0, layout = null, titles = null, scale = null, subName = null, subParams = [];
+    let blockKind = null, blockStartLine = 0, lineNo = 0;
     for (const raw of source.split(/\r?\n/)) {
+      lineNo++;
       const content = stripInlineComment(raw);
       const line = content.trim();
       if (!line) {
@@ -8198,6 +8239,19 @@
         continue;
       }
       if (depth === 0) {
+        // A part block can appear before or after circuit blocks and
+        // directives. It is collected and registered before any circuit is
+        // rendered, so source order does not matter.
+        if (/^part\s*\{\s*$/.test(line)) {
+          lines = [content];
+          depth = 1;
+          blockKind = 'part';
+          blockStartLine = lineNo;
+          continue;
+        }
+        if (/^ic\s*\{\s*$/.test(line)) {
+          throw new Error('The ic { ... } block was renamed to part { ... }.');
+        }
         if (line.startsWith('@')) {
           const subdirective = /^@subcircuit\s+([A-Za-z_]\w*)\s*(?:\(([^)]*)\))?\s*\{$/.exec(line);
           if (subdirective) {
@@ -8211,6 +8265,8 @@
             subParams = params;
             lines = ['circuit {'];
             depth = 1;
+            blockKind = 'subcircuit';
+            blockStartLine = lineNo;
             continue;
           }
           if (/^@title(?:\s|$)/.test(line)) {
@@ -8264,8 +8320,11 @@
           layout = settings;
           continue;
         }
-        if (!/^circuit\s*\{$/.test(line)) throw new Error(`Expected circuit or directive: ${line}`);
-        lines = []; depth = 1; lines.push(content); continue;
+        if (!/^circuit\s*\{$/.test(line)) throw new Error(`Expected circuit, ic, or directive: ${line}`);
+        lines = []; depth = 1; lines.push(content);
+        blockKind = 'circuit';
+        blockStartLine = lineNo;
+        continue;
       }
       lines.push(content);
       let quoted = false;
@@ -8282,14 +8341,22 @@
       // lines: the rest of the argument is on the following line.
       if (quoted) throw new Error('Line break error. A quote is not closed on this line; labels cannot span lines.');
       if (depth === 0) {
-        if (subName) { subs[subName] = { source: lines.join('\n'), params: subParams }; subName = null; subParams = []; }
-        else circuits.push(lines.join('\n'));
+        if (blockKind === 'part') {
+          partSources.push({ source: lines.join('\n'), line: blockStartLine });
+        } else if (subName) {
+          subs[subName] = { source: lines.join('\n'), params: subParams };
+          subName = null;
+          subParams = [];
+        } else {
+          circuits.push(lines.join('\n'));
+        }
         lines = null;
+        blockKind = null;
       }
     }
     if (depth !== 0) throw new Error('Missing closing brace for a block.');
     if (!circuits.length) throw new Error('Specify at least one circuit block.');
-    return { circuits, layout, titles, scale, subs };
+    return { circuits, layout, titles, scale, subs, partSources };
   }
 
   function viewBoxSize(svg) {
@@ -8304,7 +8371,8 @@
 
   // Replace or insert attributes on the root <svg> tag. Replacing existing
   // width/height attributes keeps the markup valid when an SVG is composed
-  // into a layout.
+  // into a layout; attributes the root does not carry yet (the x/y a composed
+  // child needs) are written right after the namespace declaration.
   function setSvgAttributes(svg, attributes) {
     const end = svg.indexOf('>');
     if (end < 0) return svg;
@@ -8317,7 +8385,7 @@
       } else if (pattern.test(tag)) {
         tag = tag.replace(pattern, ` ${name}="${value}"`);
       } else {
-        tag = tag.replace(/^<svg\b/, `<svg ${name}="${value}"`);
+        tag = tag.replace(/^<svg(?=\s|$)/, `<svg ${name}="${value}"`);
       }
     }
     return tag + svg.slice(end);
@@ -8335,7 +8403,8 @@
       x: String(x), y: '0',
       width: String(circuitWidth), height: String(circuitHeight),
     });
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Circuit diagram">${inner}<text x="${round3(width / 2)}" y="${round3(circuitHeight + 24)}" text-anchor="middle" font-family="sans-serif" font-size="14">${escapeText(title)}</text></svg>`;
+    return svgDocument(` width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"`,
+      `${inner}<text x="${round3(width / 2)}" y="${round3(circuitHeight + 24)}" text-anchor="middle" font-family="sans-serif" font-size="14">${escapeText(title)}</text>`);
   }
 
   // @scale scales the finished SVG as a whole. The viewBox stays unchanged, so
@@ -8355,8 +8424,38 @@
     });
   }
 
+  function registerPartSources(sources) {
+    if (!sources.length) return;
+    const core = root.PartEditor || root.IcEditor;
+    if (!core || typeof core.parsePart !== 'function' || typeof core.toChipDefinition !== 'function') {
+      throw new Error('part { ... } in a fleming fence requires the Part format core scripts (ic_editor/core/*.js).');
+    }
+    const names = new Set();
+    for (const item of sources) {
+      const parsed = core.parsePart(item.source);
+      const errors = parsed.diagnostics.filter(diagnostic => diagnostic.severity === 'error');
+      if (errors.length) {
+        const message = errors.map(diagnostic =>
+          `Line ${diagnostic.line == null ? '?' : diagnostic.line + item.line - 1}: ${diagnostic.message}`
+        ).join('\n');
+        const error = new Error(`Part definition error:\n${message}`);
+        error.diagnostics = parsed.diagnostics;
+        throw error;
+      }
+      if (names.has(parsed.model.name)) {
+        throw new Error(`Duplicate part definition in this fence: ${parsed.model.name}`);
+      }
+      names.add(parsed.model.name);
+      registerChipDefinition(parsed.model.name, core.toChipDefinition(parsed.model));
+    }
+  }
+
   function render(source, log = () => {}) {
-    const { circuits, layout, titles, scale, subs } = splitDocument(source);
+    const { circuits, layout, titles, scale, subs, partSources } = splitDocument(source);
+    // Register all inline part definitions first. This makes part {} safe
+    // before or after any circuit {} block, and avoids "Unsupported component"
+    // errors when a circuit appears earlier in the source.
+    registerPartSources(partSources);
     let rows, cols;
     if (layout === null) {
       rows = circuits.length; cols = 1;
@@ -8416,10 +8515,162 @@
         width: String(child.width), height: String(child.height),
       });
     }).join('');
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${round3(horizontal.total)}" height="${round3(vertical.total)}" viewBox="0 0 ${horizontal.total} ${vertical.total}" role="img" aria-label="Circuit diagram">${content}</svg>`;
+    const svg = svgDocument(` width="${round3(horizontal.total)}" height="${round3(vertical.total)}" viewBox="0 0 ${horizontal.total} ${vertical.total}"`, content);
     return applyScale(svg, scale);
   }
 
-  root.Fleming = Object.freeze({ render, referenceImages });
+  function registerChipDefinition(name, definition) {
+    if (typeof name !== 'string' || !/^[A-Za-z0-9_]+$/.test(name)) {
+      throw new Error(`Invalid part definition name: ${name}`);
+    }
+    if (!definition || !Array.isArray(definition.pins)) {
+      throw new Error(`Part definition ${name} must have a pins array.`);
+    }
+    chipDefinitions[name] = definition;
+    customChipDefinitions[name] = definition;
+    return definition;
+  }
+
+  function registerPartDefinition(name, definition) {
+    return registerChipDefinition(name, definition);
+  }
+
+  function registerPart(source) {
+    const core = root.PartEditor || root.IcEditor;
+    if (!core || typeof core.parsePart !== 'function' || typeof core.toChipDefinition !== 'function') {
+      throw new Error('registerPart() requires the Part format core scripts (ic_editor/core/*.js).');
+    }
+    const parsed = core.parsePart(source);
+    const errors = parsed.diagnostics.filter(item => item.severity === 'error');
+    if (errors.length) {
+      const error = new Error(errors.map(item => `Line ${item.line == null ? '?' : item.line}: ${item.message}`).join('\n'));
+      error.diagnostics = parsed.diagnostics;
+      throw error;
+    }
+    const definition = core.toChipDefinition(parsed.model);
+    registerChipDefinition(parsed.model.name, definition);
+    return { name: parsed.model.name, definition };
+  }
+
+  function registerPartFile(source) {
+    const core = root.PartEditor || root.IcEditor;
+    if (!core || typeof core.parsePartFile !== 'function' || typeof core.toChipDefinition !== 'function') {
+      throw new Error('registerPartFile() requires the Part format core scripts (ic_editor/core/*.js).');
+    }
+    const parsed = core.parsePartFile(source);
+    const errors = parsed.diagnostics.filter(item => item.severity === 'error');
+    if (errors.length) {
+      const error = new Error(errors.map(item => `Line ${item.line == null ? '?' : item.line}: ${item.message}`).join('\n'));
+      error.diagnostics = parsed.diagnostics;
+      throw error;
+    }
+    const results = [];
+    for (const model of parsed.models) {
+      const definition = core.toChipDefinition(model);
+      registerChipDefinition(model.name, definition);
+      results.push({ name: model.name, definition });
+    }
+    return results;
+  }
+
+  async function loadPartFile(url) {
+    if (typeof fetch !== 'function') {
+      throw new Error('loadPartFile() requires fetch() and an HTTP server.');
+    }
+    const documentBase = SCRIPT_URL || (typeof location !== 'undefined' ? location.href : null);
+    const resolved = new URL(url, documentBase || 'http://localhost/').href;
+    const response = await fetch(resolved);
+    if (!response.ok) throw new Error(`Cannot load ${resolved}: HTTP ${response.status}`);
+    return registerPartFile(await response.text());
+  }
+
+  async function loadPartIndex(indexUrl) {
+    if (typeof fetch !== 'function') {
+      throw new Error('loadPartIndex() requires fetch() and an HTTP server.');
+    }
+    const core = root.PartEditor || root.IcEditor;
+    if (!core || typeof core.parsePartFile !== 'function') {
+      throw new Error('loadPartIndex() requires the Part format core scripts (ic_editor/core/*.js).');
+    }
+    const documentBase = SCRIPT_URL || (typeof location !== 'undefined' ? location.href : null);
+    const base = new URL(indexUrl || 'part_index.json', documentBase || 'http://localhost/').href;
+    const response = await fetch(base);
+    if (!response.ok) throw new Error(`Cannot load ${base}: HTTP ${response.status}`);
+    const data = await response.json();
+    const baseUrl = new URL('.', base);
+    const byFile = new Map();
+
+    const add = (expected, file) => {
+      const url = new URL(file, baseUrl).href;
+      if (!byFile.has(url)) byFile.set(url, new Set());
+      if (expected) byFile.get(url).add(expected);
+    };
+
+    if (Array.isArray(data)) {
+      for (const file of data) add(null, file);
+    } else if (data && Array.isArray(data.files)) {
+      for (const file of data.files) add(null, file);
+    } else if (data && typeof data === 'object') {
+      for (const [name, file] of Object.entries(data)) add(name, file);
+    } else {
+      throw new Error('part_index.json must be an object, an array, or { "files": [...] }.');
+    }
+
+    const names = [];
+    const seen = new Map();
+    for (const [url, expectedNames] of byFile) {
+      const results = await loadPartFile(url);
+      const defined = new Set(results.map(result => result.name));
+      for (const expected of expectedNames) {
+        if (!defined.has(expected)) {
+          throw new Error(`part_index.json says "${expected}" but ${url} does not define it.`);
+        }
+      }
+      for (const result of results) {
+        if (seen.has(result.name) && seen.get(result.name) !== url) {
+          throw new Error(`Duplicate component name "${result.name}" in ${seen.get(result.name)} and ${url}.`);
+        }
+        seen.set(result.name, url);
+        names.push(result.name);
+      }
+    }
+    return names;
+  }
+
+  const registerIc = registerPart;
+  const registerIcFile = registerPartFile;
+  const loadIcFile = loadPartFile;
+  const loadIcIndex = loadPartIndex;
+
+  const ready = ((root.PartEditor || root.IcEditor) && SCRIPT_URL && typeof fetch === 'function')
+    ? loadPartIndex().catch(error => {
+        if (/HTTP 404/.test(String(error && error.message))) {
+          return loadPartIndex('ic_index.json').catch(legacyError => {
+            if (typeof console !== 'undefined' && !/HTTP 404/.test(String(legacyError && legacyError.message))) {
+              console.warn('Part index load failed:', legacyError);
+            }
+            return [];
+          });
+        }
+        if (typeof console !== 'undefined') console.warn('Part index load failed:', error);
+        return [];
+      })
+    : Promise.resolve([]);
+
+  root.Fleming = Object.freeze({
+    render,
+    referenceImages,
+    registerChipDefinition,
+    registerPartDefinition,
+    registerPart,
+    registerPartFile,
+    loadPartFile,
+    loadPartIndex,
+    registerIc,
+    registerIcFile,
+    loadIcFile,
+    loadIcIndex,
+    ready
+  });
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Fleming;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

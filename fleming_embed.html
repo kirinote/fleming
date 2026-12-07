@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fleming</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+  }
+  #diagram {
+    display: inline-block;
+  }
+  #diagram svg {
+    display: block;
+  }
+</style>
+</head>
+<body>
+<div id="diagram"></div>
+
+<script type="text/plain" id="fleming-source">
+circuit {
+  op {
+    Opamp: leads=True
+  }
+  Line: down="d.unit/4" at="op.in2"
+  Ground: lead=False
+  Rin {
+    Resistor: at="op.in1" left idot label="'$R_{in}$' loc=bot" label="'$v_{in}$' loc=left"
+  }
+  Line: up="d.unit/2" at="op.in1"
+  Resistor: tox="op.out" label="'$R_f$'"
+  Line: toy="op.out" dot
+  Line: right="d.unit/4" at="op.out" label="'$v_{o}$' loc=right"
+}
+</script>
+
+<script src="fleming.js"></script>
+<script>
+  (function () {
+    var source = document.getElementById('fleming-source').textContent;
+    document.getElementById('diagram').innerHTML = Fleming.render(source);
+  })();
+</script>
+</body>
+</html>

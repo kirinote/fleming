@@ -745,6 +745,13 @@
     if (options && 'arrow' in options && (type === 'Line' || type === 'Wire')) return [5.4, 5.4];
     if (['Line', 'Wire', 'Gap', 'BusLine', 'DataBusLine'].includes(type)) return [0, 0];
     if (type === 'Inductor') return [4.5, 0];
+    // Capacitor2's curved plate is a SegmentArc whose bbox reaches 0.26556
+    // units above and below the centreline (not the 0.25 of the straight
+    // plate), which is what Schemdraw uses when placing its labels.
+    if (type === 'Capacitor2') return [9.56032291267136, 9.56032291267136];
+    // CurrentMirror circles (r=0.3) and VoltageMirror ellipses (ry=0.15).
+    if (type === 'CurrentMirror') return [10.8, 10.8];
+    if (type === 'VoltageMirror') return [5.4, 5.4];
     // Variable resistors carry an arrow whose bbox Schemdraw expands by
     // arrowwidth (0.16). Extents are in px above/below the centreline.
     if (['ResistorVar', 'ResistorVarIEEE', 'ResistorVarIEC'].includes(type)) return [26.76, 23.76];
@@ -753,9 +760,38 @@
       'MeterArrow', 'SourceControlled', 'SourceControlledV', 'SourceControlledI', 'Motor'].includes(type)) return [18, 18];
     const def = twoTerminalParts[type];
     if (def && def.extent) return [Math.abs(def.extent[2]), Math.abs(def.extent[3])];
+    if (['BjtNpn2', 'BjtPnp2', 'BjtPnp2c2', 'NMos2', 'PMos2', 'NFet2', 'PFet2', 'JFetN2', 'JFetP2'].includes(type)) {
+      return twoTermTransistorExtents(type, options || {});
+    }
     const standalone = standaloneExtent(type);
     if (standalone) return standalone;
     return [9, 9];
+  }
+
+  // Schemdraw bbox (px above/below the terminal line, y up) of the extended
+  // Element2Term transistors, including the optional circle, body diode and
+  // bulk arrow whose Segment bbox expands by arrowwidth. flip mirrors the
+  // segments about y = 0, so the extents swap.
+  function twoTermTransistorExtents(type, options = {}) {
+    const circle = options.circle === 'True';
+    const diode = options.diode === 'True';
+    const bulk = options.bulk === 'True';
+    let above, below;
+    if (['BjtNpn2', 'BjtPnp2', 'BjtPnp2c2'].includes(type)) {
+      above = circle ? 29.7 : 28.62;
+      below = circle ? 9.9 : 7.2;
+    } else if (['NMos2', 'PMos2'].includes(type)) {
+      above = circle ? 18 : diode ? 12 : 6;
+      below = 30;
+    } else if (['NFet2', 'PFet2'].includes(type)) {
+      above = 49.2;
+      below = bulk ? 7.2 : 0;
+    } else {
+      above = 36;
+      below = circle ? 17.4 : 0;
+    }
+    if ('flip' in options) [above, below] = [below, above];
+    return [above, below];
   }
 
   // Local bbox of the parts handled by the generic Element2Term-like label
@@ -796,11 +832,13 @@
   function reflectLabelHints(label, options = {}) {
     let halign = label.halign, valign = label.valign, ofst = label.ofst;
     if ('flip' in options) {
-      if (valign) valign = { top: 'bottom', bottom: 'top' }[valign] || valign;
+      // Schemdraw maps only top<->bottom and turns every other value
+      // (including center) into None.
+      if (valign) valign = { top: 'bottom', bottom: 'top' }[valign] || null;
       if (Array.isArray(ofst)) ofst = [ofst[0], -ofst[1]];
     }
     if ('reverse' in options) {
-      if (halign) halign = { left: 'right', right: 'left' }[halign] || halign;
+      if (halign) halign = { left: 'right', right: 'left' }[halign] || null;
       if (Array.isArray(ofst)) ofst = [-ofst[0], ofst[1]];
     }
     return Object.assign({}, label, { halign, valign, ofst });
@@ -2334,7 +2372,7 @@
         // as its own spelling (not folded into `bot`), so that what the caller
         // wrote survives validation and the angle swap in _position_label.
         const locAlias = { bot: 'bot', B: 'bot', lft: 'left', L: 'left', rgt: 'right', R: 'right', T: 'top' }[word] || word;
-        if (!['top', 'bot', 'bottom', 'left', 'right', 'start', 'end', 'istart', 'iend', 'base', 'collector', 'emitter', 'center', 'C2', 'gate', 'source', 'drain', 'bulk', 'name', 'in1', 'in2', 'out', 'c', 'cbar', 'display', 'vd', 'vs', 'n1', 'n2', 'n1a', 'n2a', 'a', 'b'].includes(locAlias) && !/^in\d+$/.test(locAlias) && !/^p\d+(?:_in)?$/.test(locAlias) && !/^(?:N|S|E|W|NE|NW|SE|SW)$/.test(locAlias)) throw new Error(`Invalid label location: ${word}`);
+        if (!['top', 'bot', 'bottom', 'left', 'right', 'start', 'end', 'istart', 'iend', 'base', 'collector', 'emitter', 'center', 'C2', 'gate', 'source', 'drain', 'bulk', 'common', 'name', 'in1', 'in2', 'out', 'c', 'cbar', 'display', 'vd', 'vs', 'n1', 'n2', 'n1a', 'n2a', 'a', 'b'].includes(locAlias) && !/^in\d+$/.test(locAlias) && !/^p\d+(?:_in)?$/.test(locAlias) && !/^(?:N|S|E|W|NE|NW|SE|SW)$/.test(locAlias)) throw new Error(`Invalid label location: ${word}`);
         label.loc = locAlias;
       } else if (key === 'halign') {
         if (!['left', 'center', 'right'].includes(word)) throw new Error(`Invalid label alignment: ${word}`);
@@ -2382,66 +2420,56 @@
   };
 
   // Unicode digits for numeric sub/superscripts, as in Schemdraw's
-  // svgtext.mathtextsvg. Other scripts are shifted with `dy`, because
-  // baseline-shift is ignored by Chromium-based renderers.
+  // svgtext.mathtextsvg.
   const superscriptDigits = { 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹' };
   const subscriptDigits = { 0: '₀', 1: '₁', 2: '₂', 3: '₃', 4: '₄', 5: '₅', 6: '₆', 7: '₇', 8: '₈', 9: '₉' };
 
-  // Render `$...$`: sub/superscripts and a few Greek/symbol commands.
+  // Schemdraw 0.23 svgtext.textable command table (the replacements run in
+  // this order in the original). Entries with braces or numeric scripts are
+  // handled separately below, in the original order.
+  const oldMathCommands = Object.assign(Object.create(null),
+    Object.fromEntries(
+      ('Gamma:Γ,Delta:Δ,Theta:Θ,Lambda:Λ,Xi:Ξ,Pi:Π,Sigma:Σ,Upsilon:Υ,Phi:Φ,Psi:Ψ,Omega:Ω,' +
+       'alpha:α,beta:β,gamma:γ,delta:δ,epsilon:ϵ,varepsilon:ε,zeta:ζ,eta:η,theta:θ,' +
+       'vartheta:ϑ,iota:ι,kappa:κ,lambda:λ,mu:μ,nu:ν,xi:ξ,omicron:ο,pi:π,varpi:ϖ,rho:ρ,' +
+       'sigma:σ,tau:τ,upsilon:υ,phi:ϕ,varphi:φ,chi:χ,psi:ψ,omega:ω,pm:±,mp:∓,times:×,' +
+       'div:÷,neq:≠,leq:≤,geq:≥,ll:≪,gg:≫,subset:⊂,subseteq:⊆,sum:∑,prod:∏,coprod:∐,' +
+       'int:∫,iint:∬,iiint:∭,oint:∮,infty:∞,nabla:∇,Re:ℜ,Im:ℑ,angle:∠,measuredangle:∡,' +
+       'mho:℧,partial:∂,hbar:ℏ').split(',').map(pair => pair.split(':'))));
+
+  // Render `$...$` with the behaviour of Schemdraw's mathtextsvg:
+  // numeric scripts become Unicode sub/superscripts, non-numeric scripts
+  // use a nested tspan with dy plus a zero-width reset tspan, and \overline
+  // becomes a decorated tspan.
   function mathContent(math, source) {
-    // `\overline{X}` becomes an overlined tspan, as in schemdraw's svgtext.
-    // The argument is rendered recursively; other markup inside is allowed.
-    const overline = /\\overline\{([^{}]*)\}/g;
-    let out = '', last = 0, match;
-    const renderSegment = (segment) => {
-      if (segment === '') return '';
-      const text = segment.replace(/\\([A-Za-z]+)/g, (cmd, name) => {
-        if (Object.prototype.hasOwnProperty.call(mathGreek, name)) return mathGreek[name];
-        if (Object.prototype.hasOwnProperty.call(mathSymbols, name)) return mathSymbols[name];
-        throw new Error(`Unsupported math command in label: ${cmd}`);
-      });
-      // `=` is a plain character in Schemdraw's mathtext; do not add operator spacing.
-      if (!/^(?:[A-Za-z0-9Ωμµ+ .,()\-−≤≥≠≈∞±∓×·÷°∠∫∑∏∂=]|[\^_](?:\{[A-Za-z0-9+\-−=]+\}|[A-Za-z0-9]))+$/.test(text)) {
-        throw new Error(`Unsupported math label: ${source}`);
-      }
-      // A script is either a braced group or a single character.
-      const script = (mark, content) => {
-        const table = mark === '^' ? superscriptDigits : subscriptDigits;
-        if (/^[0-9]+$/.test(content)) return [...content].map(c => table[c]).join('');
-        const up = mark === '^';
-        // dy is supported everywhere; the zero-width tspan restores the
-        // baseline so following text is not shifted as well.
-        return `<tspan dy="${up ? '-0.4em' : '0.3em'}" font-size="70%">${escapeText(content)}</tspan>`
-          + `<tspan dy="${up ? '0.4em' : '-0.3em'}">\u200b</tspan>`;
-      };
-      const isScript = i => (text[i] === '^' || text[i] === '_') && i + 1 < text.length;
-      let rendered = '';
-      for (let i = 0; i < text.length;) {
-        if (isScript(i)) {
-          if (text[i + 1] === '{') {
-            const end = text.indexOf('}', i + 2);
-            rendered += script(text[i], text.slice(i + 2, end));
-            i = end + 1;
-          } else {
-            rendered += script(text[i], text[i + 1]);
-            i += 2;
-          }
-          continue;
-        }
-        let end = i + 1;
-        while (end < text.length && !isScript(end)) end++;
-        rendered += escapeText(text.slice(i, end));
-        i = end;
-      }
-      return rendered;
-    };
-    while ((match = overline.exec(math))) {
-      out += renderSegment(math.slice(last, match.index));
-      out += `<tspan text-decoration="overline">${renderSegment(match[1])}</tspan>`;
-      last = match.index + match[0].length;
-    }
-    out += renderSegment(math.slice(last));
-    return out;
+    let t = math.replace(/>/g, '&gt;').replace(/</g, '&lt;');
+    t = t.replace(/\\mathring\{A\}/g, 'Å');
+    t = t.replace(/\^\{\\circ\}/g, '°');
+    t = t.replace(/\\([A-Za-z]+)/g, (cmd, name) => {
+      if (Object.prototype.hasOwnProperty.call(oldMathCommands, name)) return oldMathCommands[name];
+      if (Object.prototype.hasOwnProperty.call(mathGreek, name)) return mathGreek[name];
+      if (Object.prototype.hasOwnProperty.call(mathSymbols, name)) return mathSymbols[name];
+      if (name === 'overline' || name === 'sqrt') return cmd;
+      throw new Error(`Unsupported math command in label: ${cmd}`);
+    });
+    const numeric = /^[0-9]+$/;
+    t = t.replace(/\^\{(.*?)\}/g, (m, chrs) => numeric.test(chrs)
+      ? [...chrs].map(c => superscriptDigits[c]).join('')
+      : `<tspan dy="-0.35em" font-size="smaller">${chrs}</tspan><tspan dy="0.35em" font-size="smaller" textLength="0"> </tspan>`);
+    t = t.replace(/\^([\s\S])/g, (m, ch) => /^[0-9]$/.test(ch)
+      ? superscriptDigits[ch]
+      : `<tspan dy="-0.35em" font-size="smaller">${ch}</tspan><tspan dy="0.35em" font-size="smaller" textLength="0"> </tspan>`);
+    t = t.replace(/_\{(.*?)\}/g, (m, chrs) => numeric.test(chrs)
+      ? [...chrs].map(c => subscriptDigits[c]).join('')
+      : `<tspan dy="0.17em" font-size="smaller">${chrs}</tspan><tspan dy="-0.17em" font-size="smaller" textLength="0"> </tspan>`);
+    t = t.replace(/_([\s\S])/g, (m, ch) => /^[0-9]$/.test(ch)
+      ? subscriptDigits[ch]
+      : `<tspan dy="0.17em" font-size="smaller">${ch}</tspan><tspan dy="-0.17em" font-size="smaller" textLength="0"> </tspan>`);
+    t = t.replace(/\\sqrt\{(.*)\}/g, (m, inner) => `√\\overline{${inner}}`);
+    t = t.replace(/\\overline\{(.*)\}/g, (m, inner) => `<tspan text-decoration="overline">${inner}</tspan>`);
+    const leftover = /\\[A-Za-z]+/.exec(t);
+    if (leftover) throw new Error(`Unsupported math command in label: ${leftover[0]}`);
+    return t;
   }
 
   // A label may mix plain text and `$...$` math, and may contain newlines.
@@ -2460,7 +2488,8 @@
     return out;
   }
 
-  // Schemdraw's text alignment keywords → SVG text-anchor / dominant-baseline.
+  // Schemdraw's text alignment keywords → SVG text-anchor and the vertical
+  // alignment names expandMultiline() converts to alphabetic-baseline y offsets.
   const TEXT_ANCHOR = { left: 'start', center: 'middle', right: 'end' };
   const TEXT_BASELINE = { center: 'central', top: 'hanging', bottom: 'ideographic' };
 
@@ -2505,61 +2534,140 @@
     };
   }
 
-  // Single emitter for SVG text shared by element glyphs. `fill` is an
-  // attribute fragment ("" or ' fill="..."'); `dy` adds Schemdraw's tspan
-  // baseline shift when the caller has not pre-applied it.
+  // Schemdraw text_tosvg() emitter (patched SVG text mode): x/y are the text
+  // anchor in SVG pixel coordinates, every line is a <tspan x dy=size> child
+  // of <text>, and the vertical alignment is baked into y using an alphabetic
+  // baseline (no dominant-baseline attribute, so nested script tspans are not
+  // affected by the label's alignment).
   function svgText(x, y, value, {
     size = 14,
     anchor = 'middle',
     baseline = 'central',
     fill = '',
-    dy = 0,
-    family = 'sans-serif',
   } = {}) {
-    const attrs = `x="${x}" y="${y}"`
-      + (anchor ? ` text-anchor="${anchor}"` : '')
-      + (baseline ? ` dominant-baseline="${baseline}"` : '')
-      + fill
-      + ` font-family="${family}" font-size="${size}"`;
-    return dy
-      ? `<text ${attrs}><tspan x="${x}" dy="${dy}">${value}</tspan></text>`
-      : `<text ${attrs}>${value}</text>`;
+    const lines = String(value).split('\n');
+    const h = lines.length * size;
+    let ytext = y;
+    if (baseline === 'central') ytext += h / 2 - size / 2 + 0.30 * size;
+    else if (baseline === 'hanging') ytext += h - size + 0.77 * size;
+    else if (baseline === 'ideographic' || baseline === 'bottom') ytext -= 0.30 * size;
+    else if (baseline === 'alphabetic' || baseline === 'base') ytext += size * (lines.length - 1);
+    const yAttr = ytext - h;
+    const attrs = `x="${x}" y="${yAttr}"`
+      + (fill || ' fill="black"')
+      + ` font-size="${size}" font-family="sans-serif" text-anchor="${anchor}"`;
+    const spans = lines.map(line => `<tspan x="${x}" dy="${size}">${line}</tspan>`).join('');
+    return `<text ${attrs}>${spans}</text>`;
   }
 
-  // Split a `<text>` element holding newlines into one tspan per line.
+  // Restore the Schemdraw text_tosvg() shape for every <text> element: one
+  // <tspan x dy=font-size> per line, the <text> y attribute moved up by one
+  // line so the first tspan lands on the original baseline, and the
+  // intermediate dominant-baseline converted to the patched alphabetic y
+  // offset (dominant-baseline is no longer emitted).
   function expandMultiline(svg) {
     return svg.replace(/<text ([^>]*)>([\s\S]*?)<\/text>/g, (match, attrs, body) => {
-      if (body.indexOf('\n') === -1) return match;
-      const x = /\bx="([^"]*)"/.exec(attrs);
-      if (!x) return match;
-      const size = /\bfont-size="([^"]*)"/.exec(attrs);
-      const step = size ? size[1] : '14';
-      // A single tspan wrapper (baseline shift) keeps its attributes on the
-      // first line; later lines reuse the x and the line height.
-      const wrapped = /^<tspan ([^>]*)>([\s\S]*)<\/tspan>$/.exec(body);
-      // Multi-line blocks align like schemdraw: labels above an element end at
-      // the anchor, labels beside it are centred on it, labels below grow down.
-      const lineCount = (wrapped ? wrapped[2] : body).split('\n').length;
-      if (lineCount > 1) {
-        const shift = /dominant-baseline="ideographic"/.test(attrs)
-          ? (lineCount - 1) * Number(step)
-          : /dominant-baseline="hanging"/.test(attrs)
-            ? 0
-            : (lineCount - 1) * Number(step) / 2 + 5;
-        if (shift) attrs = attrs.replace(/\by="([^"]*)"/, (m, v) => `y="${Number(v) - shift}"`);
+      const xm = /\bx="([^"]*)"/.exec(attrs);
+      if (!xm) return match;
+      const x = xm[1];
+      const sizeM = /\bfont-size="([^"]*)"/.exec(attrs);
+      const size = sizeM ? Number(sizeM[1]) : 14;
+      const yM = /\by="([^"]*)"/.exec(attrs);
+      const y = yM ? Number(yM[1]) : 0;
+
+      // Split body into top-level tokens: line-wrapper tspans (those carrying
+      // an x attribute, or a bare <tspan> wrapper) versus inline markup/text.
+      const tokens = [];
+      let i = 0, buf = '';
+      while (i < body.length) {
+        if (body.startsWith('<tspan', i) && (i + 6 >= body.length || /[\s>]/.test(body[i + 6]))) {
+          let depth = 0, j = i;
+          while (j < body.length) {
+            if (body.startsWith('<tspan', j) && (j + 6 >= body.length || /[\s>]/.test(body[j + 6]))) {
+              depth++;
+              j = body.indexOf('>', j) + 1;
+            } else if (body.startsWith('</tspan>', j)) {
+              depth--;
+              j += 8;
+              if (depth === 0) break;
+            } else {
+              const next = body.indexOf('<', j);
+              j = next === -1 ? body.length : next;
+            }
+          }
+          if (buf) { tokens.push({ type: 'text', value: buf }); buf = ''; }
+          const openEnd = body.indexOf('>', i);
+          const open = body.slice(i, openEnd + 1);
+          tokens.push({ type: 'elem', open, inner: body.slice(openEnd + 1, j - 8), raw: body.slice(i, j) });
+          i = j;
+        } else {
+          buf += body[i++];
+        }
       }
-      if (wrapped && wrapped[2].indexOf('<tspan') === -1) {
-        const spans = wrapped[2].split('\n')
-          .map((line, i) => i === 0
-            ? `<tspan ${wrapped[1]}>${line}</tspan>`
-            : `<tspan x="${x[1]}" dy="${step}">${line}</tspan>`)
-          .join('');
-        return `<text ${attrs}>${spans}</text>`;
+      if (buf) tokens.push({ type: 'text', value: buf });
+
+      const isLineWrapper = tok => {
+        if (tok.type !== 'elem') return false;
+        if (/\sx="/.test(tok.open)) return true;
+        return tok.open === '<tspan>';
+      };
+      const firstIsLineWrapper = tokens.length && isLineWrapper(tokens[0]);
+      let firstDy = 0;
+      if (firstIsLineWrapper) {
+        const dm = /\bdy="([^"]*)"/.exec(tokens[0].open);
+        firstDy = dm ? Number(dm[1]) : 0;
       }
-      const spans = body.split('\n')
-        .map((line, i) => `<tspan x="${x[1]}" dy="${i ? step : 0}">${line}</tspan>`)
-        .join('');
-      return `<text ${attrs}>${spans}</text>`;
+
+      const lines = [];
+      let cur = '';
+      const flush = () => { lines.push(cur); cur = ''; };
+      for (const tok of tokens) {
+        if (isLineWrapper(tok)) {
+          if (cur !== '') flush();
+          tok.inner.split('\n').forEach((part, idx) => {
+            if (idx) flush();
+            cur = part;
+          });
+          flush();
+        } else if (tok.type === 'elem') {
+          cur += tok.raw;
+        } else {
+          tok.value.split('\n').forEach((part, idx) => {
+            if (idx) flush();
+            cur += part;
+          });
+        }
+      }
+      if (cur !== '' || lines.length === 0) flush();
+
+      let firstBaseline;
+      const baselineM = /dominant-baseline="([^"]*)"/.exec(attrs);
+      const baseline = baselineM ? baselineM[1] : 'alphabetic';
+      if (firstIsLineWrapper) {
+        firstBaseline = y + firstDy;
+      } else {
+        // Raw content: current SVG baseline is y. Schemdraw's text_tosvg
+        // shifts the first line by the valign block before the common one-line
+        // offset, which is exactly what makes the tspan layout below match.
+        const n = lines.length;
+        if (baseline === 'central') firstBaseline = y - (n - 1) / 2 * size;
+        else if (baseline === 'ideographic') firstBaseline = y - (n - 1) * size;
+        else firstBaseline = y;
+      }
+      // Patched text_tosvg() converts the vertical alignment into an
+      // alphabetic-baseline y offset instead of emitting dominant-baseline:
+      // center +0.30*size, top +0.77*size, bottom -0.30*size.
+      const shift = baseline === 'central' ? 0.30 * size
+        : baseline === 'hanging' ? 0.77 * size
+        : baseline === 'ideographic' ? -0.30 * size : 0;
+      const newY = firstBaseline - size + shift;
+      let newAttrs = /\by="[^"]*"/.test(attrs)
+        ? attrs.replace(/\by="[^"]*"/, `y="${newY}"`)
+        : `${attrs} y="${newY}"`;
+      if (!/\bfill="/.test(newAttrs)) newAttrs += ' fill="black"';
+      newAttrs = newAttrs.replace(/\s+dominant-baseline="[^"]*"/g, '');
+      const spans = lines.map(line => `<tspan x="${x}" dy="${size}">${line}</tspan>`).join('');
+      return `<text ${newAttrs}>${spans}</text>`;
     });
   }
 
@@ -3087,7 +3195,7 @@
       }
       const color = 'color' in options ? readColor(options.color) : 'black';
       const stroke = `fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"`;
-      const textFill = 'color' in options ? ` fill="${color}"` : '';
+      const textFill = ` fill="${color}"`;
       if (record.sub) {
         // Schemdraw's ElementDrawing: replay the stored drawing at the current
         // position. The body keeps its own unit and font size, the cursor ends
@@ -3151,7 +3259,12 @@
         log(`Subcircuit ${type}: ${'at' in options ? 'at=' + options.at : 'sequential'}`);
         continue;
       }
-      const labelStyleAllowed = label => type === 'Opamp' || type === 'IcDIP' || DSP_TYPES.has(type) || (type === 'Header' && label.color === undefined);
+      const labelStyleAllowed = label => type === 'Opamp' || type === 'IcDIP' || DSP_TYPES.has(type)
+        || Boolean(componentDefinitions[type] && componentDefinitions[type].transistor)
+        || Boolean(chipDefinitions[type])
+        || ['BjtNpn2', 'BjtPnp2', 'BjtPnp2c2', 'NMos2', 'PMos2', 'NFet2', 'PFet2', 'JFetN2', 'JFetP2',
+          'CurrentMirror', 'VoltageMirror'].includes(type)
+        || (type === 'Header' && label.color === undefined);
       if (!isMeter && (labels.some(label => (!labelStyleAllowed(label) && (label.fontsize !== undefined || label.color !== undefined)) || (!logicGateTypes.has(type) && type !== 'Opamp' && ['name', 'in1', 'in2', 'display'].includes(label.loc))) || (type !== 'NixieTube' && ['needle_percent', 'window_fill', 'input_fill', 'signal', 'signal_color', 'signal_lw', 'grid'].some(key => key in options)))) throw new Error(`The specified arguments are not supported for ${type}.`);
       if (type !== 'Wire' && (['shape', 'k'].some(key => key in options) || (type !== 'Line' && 'arrow' in options))) throw new Error(`Wire arguments cannot be used with ${type}.`);
       if (type === 'Line' && 'arrow' in options && !['->', '<-', '<->', '|->', '|-o', 'o-', '-o', 'o-o'].includes(options.arrow)) throw new Error('Invalid Line arrow.');
@@ -3659,7 +3772,10 @@
             ['−', signY, flip ? 'hanging' : 'ideographic']
           ]) {
             const [tx, ty] = tf([inX, dy]);
-            elements.push(`<text x="${tx}" y="${ty - labelSize}" dominant-baseline="${baseline}" text-anchor="${signAnchor}"${textFill} font-family="sans-serif" font-size="${labelSize}"><tspan x="${tx}" dy="${labelSize}">${mark}</tspan></text>`);
+            // SegmentText(rotation_global=False): the sign rotates with the
+            // element, so text_tosvg adds rotate(-theta) about its anchor.
+            const signRotate = theta ? ` transform="rotate(${-theta} ${tx} ${ty})"` : '';
+            elements.push(`<text x="${tx}" y="${ty - labelSize}" dominant-baseline="${baseline}" text-anchor="${signAnchor}"${signRotate}${textFill} font-family="sans-serif" font-size="${labelSize}"><tspan x="${tx}" dy="${labelSize}">${mark}</tspan></text>`);
           }
         }
         // Element labels sit above the box, centred, regardless of flip.
@@ -3944,13 +4060,13 @@
         // mirrors about its x (W/2) and flip about y = 0 (screen y = 0).
         const ssFlip = 'flip' in options, ssReverse = 'reverse' in options;
         const ssRefl = ([px, py]) => [ssReverse ? W - px : px, ssFlip ? -py : py];
-        const ssText = (content, px, py, anchor, baseline = '', size = 11) => {
+        // SegmentText keeps rotation/align fixed under flip/reverse
+        // (rotation_global=True); only its position is reflected. Pin labels
+        // come from Ic._drawpin, which adjusts their alignment explicitly.
+        const ssTexts = [];
+        const ssText = (content, px, py, anchor, baseline, size = 11) => {
           const [lx, ly] = ssRefl([px, py]);
-          const a = ssReverse ? ({ start: 'end', end: 'start', middle: 'middle' }[anchor] || anchor) : anchor;
-          let b = baseline;
-          if (ssFlip) b = baseline === 'hanging' ? 'ideographic' : baseline === 'ideographic' ? 'hanging' : (baseline === '' ? 'hanging' : baseline);
-          return svgText(lx, ly, content,
-            { size, anchor: a, baseline: b, fill: textFill });
+          ssTexts.push({ content, x: lx, y: ly, anchor, baseline, size });
         };
         const slots = decimal ? 8 : 7;
         const pins = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((n, i) => ({ side: 'L', num: n, anchor: n, slot: `${slots - i}/${slots}` }));
@@ -3958,7 +4074,7 @@
         if (anode) pins.push({ side: 'T', num: 'ca', anchor: 'anode' });
         if (cathode) pins.push({ side: 'B', num: 'cc', anchor: 'cathode' });
         const anchors = { center: ssRefl([W / 2, -HH / 2]), xy: ssRefl([0, 0]) };
-        let leads = '', texts = '';
+        let leads = '';
         for (const side of ['L', 'R', 'T', 'B']) {
           const list = pins.filter(p => p.side === side);
           const len = side === 'L' || side === 'R' ? HH : W;
@@ -3972,15 +4088,15 @@
             const rawEnd = side === 'L' ? [p[0] - 18, p[1]] : side === 'R' ? [p[0] + 18, p[1]] : side === 'T' ? [p[0], p[1] - 18] : [p[0], p[1] + 18];
             const q = ssRefl(p), end = ssRefl(rawEnd);
             leads += `M ${q[0]},${q[1]} L ${end[0]},${end[1]} `;
-            // Schemdraw keeps the pin-number offset on the same side of the
-            // pin when the element is flipped; only the pin position mirrors.
-            // Mirroring the offset too moved every number one 2.7px step (5.4px
-            // total) past the pin.
+            // Ic._drawpin: L/R pin labels are right/left, bottom; T/B are
+            // left, bottom/top. flip swaps only T/B vertical alignment and
+            // reverses only L/R horizontal alignment. The pin-number offset
+            // is flipped on L/R under flip and mirrored on T/B under reverse.
             const pinLabelDy = ssFlip ? 2.7 : -2.7;
-            if (side === 'L') texts += ssText(pin.num, -2.7, -z + pinLabelDy, 'end');
-            else if (side === 'R') texts += ssText(pin.num, W + 2.7, -z + pinLabelDy, 'start');
-            else if (side === 'T') texts += ssText(pin.num, z + 2.7, -HH - 2.7, 'start');
-            else texts += ssText(pin.num, z + 2.7, 2.7, 'start', 'hanging');
+            if (side === 'L') ssText(pin.num, -2.7, -z + pinLabelDy, ssReverse ? 'start' : 'end', 'ideographic', 11);
+            else if (side === 'R') ssText(pin.num, W + 2.7, -z + pinLabelDy, ssReverse ? 'end' : 'start', 'ideographic', 11);
+            else if (side === 'T') ssText(pin.num, ssReverse ? z - 2.7 : z + 2.7, -HH - 2.7, 'start', ssFlip ? 'hanging' : 'ideographic', 11);
+            else ssText(pin.num, ssReverse ? z - 2.7 : z + 2.7, 2.7, 'start', ssFlip ? 'ideographic' : 'hanging', 11);
             anchors[pin.anchor] = end;
             anchors[`pin${pin.num}`] = end;
             anchors[`in${side}${i + 1}`] = end;
@@ -4026,9 +4142,9 @@
         }
         if (labelsegments) {
           const labels = {
-            a: [seglen / 2 + halfspace, seglen * 2 + halfw + marginy, 'middle', ''],
-            g: [seglen / 2 + halfspace, seglen + halfw + marginy, 'middle', ''],
-            d: [seglen / 2 + halfspace, halfw + marginy, 'middle', ''],
+            a: [seglen / 2 + halfspace, seglen * 2 + halfw + marginy, 'middle', 'ideographic'],
+            g: [seglen / 2 + halfspace, seglen + halfw + marginy, 'middle', 'ideographic'],
+            d: [seglen / 2 + halfspace, halfw + marginy, 'middle', 'ideographic'],
             b: [seglen + halfw + halfspace, seglen * 1.5, 'start', 'central'],
             c: [seglen + halfw + halfspace, seglen * .5, 'start', 'central'],
             e: [-halfw - halfspace, seglen * .5, 'end', 'central'],
@@ -4055,8 +4171,17 @@
         const boxPath = boxPts.map(([px, py], i) => `${i ? 'L' : 'M'} ${px},${py}`).join(' ') + ' Z';
         const [labelX, labelY] = ssRefl([W / 2, -HH / 2]);
         let body = `<path d="${boxPath}" ${stroke}/><path d="${leads}" ${stroke}/>${glyph}`;
-        for (const label of labels) body += `<text x="${labelX}" y="${labelY}" text-anchor="middle" dominant-baseline="central"${textFill} font-family="sans-serif" font-size="${labelSize}">${labelContent(label.text)}</text>`;
-        elements.push(`<g transform="translate(${bodyX} ${bodyY}) rotate(${angle2})">${body}${texts}</g>`);
+        elements.push(`<g transform="translate(${bodyX} ${bodyY}) rotate(${angle2})">${body}</g>`);
+        const gy2 = angle2 * Math.PI / 180, gcos = Math.cos(gy2), gsin = Math.sin(gy2);
+        const groupPoint = ([px, py]) => [bodyX + px * gcos - py * gsin, bodyY + px * gsin + py * gcos];
+        for (const t of ssTexts) {
+          const [gx, gy] = groupPoint([t.x, t.y]);
+          elements.push(`<text x="${gx}" y="${gy - t.size}" dominant-baseline="${t.baseline}"${textFill} font-size="${t.size}" font-family="sans-serif" text-anchor="${t.anchor}"><tspan x="${gx}" dy="${t.size}">${t.content}</tspan></text>`);
+        }
+        for (const label of labels) {
+          const [gx, gy] = groupPoint([labelX, labelY]);
+          elements.push(`<text x="${gx}" y="${gy - labelSize}" dominant-baseline="central"${textFill} font-size="${labelSize}" font-family="sans-serif" text-anchor="middle"><tspan x="${gx}" dy="${labelSize}">${labelContent(label.text)}</tspan></text>`);
+        }
         for (const corner of [[-20, -HH - 20], [W + 20, 20], [-20, 20], [W + 20, -HH - 20]]) {
           const [qx, qy] = ssRefl(corner);
           const [bx2, by2] = placed.transform(qx, qy);
@@ -4180,38 +4305,147 @@
           ? (flip ? `translate(${W} 0) scale(-1 -1)` : `translate(${W} 0) scale(-1 1)`)
           : (flip ? 'scale(1 -1)' : '');
         let body = mirror ? `<g transform="${mirror}">${geometry}</g>` : geometry;
+        const bodyTexts = [];
         // A center label still carries lblofst (0.1 unit) on both axes, as in
         // Element._align_label, and flip/reverse mirror that offset.
         // The center label's lblofst offset is not mirrored by flip/reverse:
         // Schemdraw keeps it on the same side of the box centre. Mirroring the
         // sign put the label one font offset on the wrong side of the centre.
-        if (def.label && !labels.length) body += svgText(W / 2 + 3.6,
-          (flip ? HH / 2 : -HH / 2) - 3.6, def.label,
-          { size: labelSize, anchor: 'middle', baseline: 'central', fill: textFill });
-        // usize is the label size in points (14 by default); the offset of a
-        // one-value label is 0.1 drawing units, which is 3.6 SVG units.
+        // Ic passes label='555' to Element.__init__, which turns it into a
+        // regular user label at lblloc='center'. Additional .label() calls
+        // append to the same list instead of replacing it, so the default
+        // label is always drawn alongside any user labels.
+        if (def.label) {
+          bodyTexts.push({
+            x: W / 2 + 3.6,
+            y: (flip ? HH / 2 : -HH / 2) - 3.6,
+            size: labelSize,
+            anchor: 'middle',
+            baseline: 'central',
+            content: escapeText(def.label),
+            raw: true,
+          });
+        }
+        // Element._place computes self.bbox = get_bbox(includetext=False)
+        // after Element._flipreverse(), so user labels are positioned against
+        // the flipped/reversed box-and-lead bounds. Label placement follows
+        // Element._place_label/_position_label/_align_label in Schemdraw's
+        // y-up drawing units and converts to fleming's y-down px at the end.
+        const thetaAbs = typeof direction === 'number' ? direction
+          : ({ right: 0, up: 90, left: 180, down: 270 }[direction] ?? 0);
+        let bxmin = sides.L.length ? -def.lead : 0;
+        let bxmax = sides.R.length ? width + def.lead : width;
+        let bymin = sides.B.length ? -def.lead : 0;
+        let bymax = sides.T.length ? height + def.lead : height;
+        if (flip) { const y0 = -bymax, y1 = -bymin; bymin = y0; bymax = y1; }
+        if (reverse) { const x0 = width - bxmax, x1 = width - bxmin; bxmin = x0; bxmax = x1; }
         for (const label of labels) {
           const usize = label.fontsize === undefined ? 14 : label.fontsize;
-          const pofst = 0.1 * 36;
-          const base = { center: ['center', 'center'], top: ['center', 'bottom'], bot: ['center', 'top'], bottom: ['center', 'top'], left: ['right', 'center'], right: ['left', 'center'] }[label.loc || 'center'];
-          const [ox, oy] = label.loc && label.loc !== 'center' ? anchorLabelOffset(base[0], base[1], pofst) : [pofst, pofst];
-          const lx = reverse ? W - (W / 2 + ox) : W / 2 + ox;
-          const ly = flip ? -(-HH / 2 - oy) : -HH / 2 - oy;
-          const h = reverse ? mirrorH(base[0]) : base[0];
-          const v = flip ? mirrorV(base[1]) : base[1];
-          const fill = label.color ? ` fill="${label.color}"` : textFill;
-          const rotate = typeof label.rotate === 'number' ? ` transform="rotate(${-label.rotate} ${lx} ${ly})"` : '';
-          body += `<text x="${lx}" y="${ly}" text-anchor="${TEXT_ANCHOR[h]}" dominant-baseline="${TEXT_BASELINE[v]}"${rotate}${fill} font-family="sans-serif" font-size="${usize}"><tspan x="${lx}" dy="${usize}">${labelContent(label.text)}</tspan></text>`;
+          // Element._place_label applies flip/reverse to explicit alignments
+          // and tuple offsets; a scalar offset is not mirrored. Then it fills
+          // in the default offset (params.lblofst, .1 drawing units).
+          let lhalign = label.halign == null ? null : label.halign;
+          let lvalign = label.valign == null ? null : label.valign;
+          let lofst = label.ofst == null ? 0.1 : label.ofst;
+          if (Array.isArray(lofst)) lofst = [lofst[0], lofst[1]];
+          if (flip) {
+            if (lvalign) lvalign = mirrorV(lvalign);
+            if (Array.isArray(lofst)) lofst = [lofst[0], -lofst[1]];
+          }
+          if (reverse) {
+            if (lhalign) lhalign = mirrorH(lhalign);
+            if (Array.isArray(lofst)) lofst = [-lofst[0], lofst[1]];
+          }
+          // Element._position_label: default loc, aliases, and the rotation
+          // swap that keeps a top label on top.
+          let loc = label.loc == null ? 'center' : label.loc;
+          loc = { bot: 'bottom', B: 'bottom', lft: 'left', L: 'left', rgt: 'right', R: 'right', T: 'top' }[loc] || loc;
+          const thetaMod = ((thetaAbs % 360) + 360) % 360;
+          if (thetaMod > 90 && thetaMod <= 270) {
+            if (loc === 'top') loc = 'bottom';
+            else if (loc === 'bottom') loc = 'top';
+            else if (loc === 'left') loc = 'right';
+            else if (loc === 'right') loc = 'left';
+          }
+          // Element._align_label
+          let newofst = Array.isArray(lofst) ? [lofst[0], lofst[1]] : [lofst, lofst];
+          let halign, valign;
+          const onAnchor = loc !== 'xy' && Object.prototype.hasOwnProperty.call(anchors, loc);
+          if (loc === 'center') {
+            halign = 'center'; valign = 'center';
+          } else if (onAnchor) {
+            // An anchor on an edge determines alignment from its proximity to
+            // the bbox sides (abs_tol=.15 drawing units).
+            const [axpx, aypx] = anchors[loc];
+            const ax = axpx / 36, ay = -aypx / 36;
+            const near = (a, b) => Math.abs(a - b) <= 0.15 + 1e-12;
+            halign = near(ax, bxmin) ? 'right' : near(ax, bxmax) ? 'left' : 'center';
+            valign = near(ay, bymin) ? 'top' : near(ay, bymax) ? 'bottom' : 'center';
+            if (!Array.isArray(lofst)) {
+              const p = lofst;
+              newofst = {
+                'center-bottom': [0, p], 'right-bottom': [-p, p], 'right-center': [-p, 0],
+                'right-top': [-p, -p], 'center-top': [0, -p], 'left-top': [p, -p],
+                'left-center': [p, 0], 'left-bottom': [p, p]
+              }[`${halign}-${valign}`] || [0, p];
+            }
+          } else {
+            const rotate = label.rotate == null ? 0 : (label.rotate === true ? thetaAbs : label.rotate);
+            let th = thetaAbs - rotate + ({ left: 90, bottom: 180, right: 270 }[loc] || 0);
+            th = ((th % 360) + 360) % 360;
+            const rotalign = [
+              ['center', 'bottom'], ['right', 'bottom'], ['right', 'center'], ['right', 'top'],
+              ['center', 'top'], ['left', 'top'], ['left', 'center'], ['left', 'bottom']
+            ];
+            [halign, valign] = rotalign[Math.round(th / 360 * 8) % 8];
+            if (!Array.isArray(lofst)) {
+              const p = lofst;
+              newofst = loc === 'bottom' ? [0, -p] : loc === 'left' ? [-p, 0] : loc === 'right' ? [p, 0] : [0, p];
+            }
+          }
+          if (lhalign) halign = lhalign;
+          if (lvalign) valign = lvalign;
+          // Place the text anchor at the indicated feature plus the offset.
+          // Element._place_label prefers a matching anchor even for loc=center
+          // (every Ic has anchors['center'] = box centre, which differs from
+          // the bbox centre when one side has pins and the other does not).
+          let xy;
+          if (onAnchor) { const [axpx, aypx] = anchors[loc]; xy = [axpx / 36, -aypx / 36]; }
+          else if (loc === 'center') xy = [(bxmin + bxmax) / 2, (bymin + bymax) / 2];
+          else if (loc === 'top') xy = [(bxmin + bxmax) / 2, bymax];
+          else if (loc === 'bottom') xy = [(bxmin + bxmax) / 2, bymin];
+          else if (loc === 'left') xy = [bxmin, (bymin + bymax) / 2];
+          else if (loc === 'right') xy = [bxmax, (bymin + bymax) / 2];
+          else throw new Error(`Undefined location ${label.loc}`);
+          const lxu = xy[0] + newofst[0], lyu = xy[1] + newofst[1];
+          bodyTexts.push({
+            x: lxu * 36,
+            y: -lyu * 36,
+            size: usize,
+            anchor: TEXT_ANCHOR[halign],
+            baseline: TEXT_BASELINE[valign],
+            content: labelContent(label.text),
+            fill: label.color ? ` fill="${label.color}"` : textFill,
+            rotate: typeof label.rotate === 'number' ? -label.rotate : null,
+          });
         }
-        const texts = pinTexts.map(({ x: tx, y: ty, value, size, h, v, overline }) => {
+        elements.push(`<g transform="translate(${bodyX} ${bodyY}) rotate(${angle2})">${body}</g>`);
+        const gy2 = angle2 * Math.PI / 180, gcos = Math.cos(gy2), gsin = Math.sin(gy2);
+        const groupPoint = ([px, py]) => [bodyX + px * gcos - py * gsin, bodyY + px * gsin + py * gcos];
+        for (const item of pinTexts) {
+          const [gx, gy] = groupPoint([item.x, item.y]);
           // Schemdraw renders Qbar as $\overline{Q}$; its SVG backend emits an
           // overline decoration on the tspan so the bar follows the glyph width.
-          const content = overline
-            ? `<tspan text-decoration="overline">${escapeText(value)}</tspan>`
-            : escapeText(value);
-          return `<text x="${tx}" y="${ty}" text-anchor="${TEXT_ANCHOR[h]}" dominant-baseline="${TEXT_BASELINE[v]}"${textFill} font-family="sans-serif" font-size="${size}">${content}</text>`;
-        }).join('');
-        elements.push(`<g transform="translate(${bodyX} ${bodyY}) rotate(${angle2})">${body}${texts}</g>`);
+          const content = item.overline
+            ? `<tspan text-decoration="overline">${escapeText(item.value)}</tspan>`
+            : escapeText(item.value);
+          elements.push(`<text x="${gx}" y="${gy - item.size}" text-anchor="${TEXT_ANCHOR[item.h]}" dominant-baseline="${TEXT_BASELINE[item.v]}"${textFill} font-family="sans-serif" font-size="${item.size}"><tspan x="${gx}" dy="${item.size}">${content}</tspan></text>`);
+        }
+        for (const item of bodyTexts) {
+          const [gx, gy] = groupPoint([item.x, item.y]);
+          const rotate = item.rotate === null || item.rotate === undefined ? '' : ` transform="rotate(${item.rotate} ${gx} ${gy})"`;
+          elements.push(`<text x="${gx}" y="${gy - item.size}" text-anchor="${item.anchor}" dominant-baseline="${item.baseline}"${rotate}${item.fill || textFill} font-family="sans-serif" font-size="${item.size}"><tspan x="${gx}" dy="${item.size}">${item.content}</tspan></text>`);
+        }
         const top = flip ? -20 : -HH - 20, bottom = flip ? HH + 20 : 20;
         for (const [lx, ly] of [[-20, top], [W + 20, top], [-20, bottom], [W + 20, bottom]]) {
           const [bx2, by2] = placed.transform(lx, ly);
@@ -5565,10 +5799,12 @@
       // Stand-alone symbols whose labels are placed with Schemdraw's
       // Element._place_label() against their local bbox.
       const bboxLabelType = ['Speaker', 'Mic', 'AudioJack', 'Antenna', 'AntennaLoop', 'AntennaLoop2', 'Tag'].includes(type);
+      const twoTermTransistorType = ['BjtNpn2', 'BjtPnp2', 'BjtPnp2c2', 'NMos2', 'PMos2', 'NFet2', 'PFet2', 'JFetN2', 'JFetP2'].includes(type);
       const genericLabel = Object.prototype.hasOwnProperty.call(twoTerminalParts, type)
         || bboxLabelType
-        || ['BjtNpn2', 'BjtPnp2', 'BjtPnp2c2', 'NMos2', 'PMos2', 'NFet2', 'PFet2', 'JFetN2', 'JFetP2',
-          'Potentiometer', 'PotentiometerIEC', 'PotentiometerIEEE', 'Rshunt', 'SCR', 'Triac',
+        || twoTermTransistorType
+        || type === 'CurrentMirror' || type === 'VoltageMirror'
+        || ['Potentiometer', 'PotentiometerIEC', 'PotentiometerIEEE', 'Rshunt', 'SCR', 'Triac',
           'Battery', 'BatteryCell', 'BatteryDouble', 'SourceI', 'Zener', 'LED', 'Diac',
           'Fuse', 'FuseIEC', 'FuseIEEE', 'Breaker', 'Motor'].includes(type);
       const transistorType = Boolean(componentDefinitions[type] && componentDefinitions[type].transistor);
@@ -5577,12 +5813,12 @@
       const dspLabel = DSP_TYPES.has(type);
       if (labels.some(label => !label.items && type !== 'Opamp' && (
         ['start', 'end'].includes(label.loc)
-        || (['base', 'collector', 'emitter'].includes(label.loc) && !transistorType)
+        || (['base', 'collector', 'emitter'].includes(label.loc) && !transistorType && !twoTermTransistorType)
         || (type === 'Dot' && label.ofst != null && !Array.isArray(label.ofst))
         || (label.valign != null && !genericLabel && !transistorType && !dspLabel)
         || (label.halign != null && !genericLabel && type !== 'Dot' && !oneTerminalType && !transistorType && !dspLabel)
         || (label.ofst != null && !genericLabel && type !== 'Dot' && !oneTerminalType && !transistorType && !dspLabel)
-        || (label.rotate !== undefined && !(type === 'Resistor' && (!label.loc || label.loc === 'top')) && !oneTerminalType && !genericLabel)
+        || (label.rotate !== undefined && !(type === 'Resistor' && (!label.loc || label.loc === 'top')) && !oneTerminalType && !genericLabel && !transistorType)
       ))) throw new Error(`The specified label arguments are not supported for ${type}.`);
       const transistor = Boolean(componentDefinitions[type] && componentDefinitions[type].transistor);
       if ('anchor' in options && typeof options.anchor !== 'string') throw new Error('anchor must specify a terminal name.');
@@ -5845,34 +6081,67 @@
             bounds(bx2 - 2, by2 - 2, bx2 + 2, by2 + 2);
           }
         }
-        const labelPoints = definition.anchors;
-        // Top/bottom/left/right labels use the element's box on screen, so a
-        // rotated transistor still gets its label above or below as drawn.
-        // Schemdraw uses the glyph's segment bbox (no margin); the enclosing
-        // circle is measured as 0..1.1 units, so the label sits further out
-        // when circle=True.
-        let glyphX1 = Infinity, glyphY1 = Infinity, glyphX2 = -Infinity, glyphY2 = -Infinity;
-        for (const seg of definition.segments) {
-          if (typeof seg.path === 'string') {
-            for (const m of seg.path.matchAll(/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/g)) {
-              const gx = Number(m[1]), gy = Number(m[2]);
-              glyphX1 = Math.min(glyphX1, gx); glyphX2 = Math.max(glyphX2, gx);
-              glyphY1 = Math.min(glyphY1, gy); glyphY2 = Math.max(glyphY2, gy);
-            }
-          } else if (Array.isArray(seg.circle)) {
-            const [cx, cy, r] = seg.circle;
-            glyphX1 = Math.min(glyphX1, cx - r); glyphX2 = Math.max(glyphX2, cx + r);
-            glyphY1 = Math.min(glyphY1, cy - r); glyphY2 = Math.max(glyphY2, cy + r);
+        // Element._place computes self.bbox = get_bbox(includetext=False)
+        // after Element._flipreverse(), so user labels are positioned against
+        // the flipped/reversed segment bounds. Build the same bbox from the
+        // rendered glyph geometry (paths, circles and the optional extras) in
+        // Schemdraw's y-up drawing units.
+        let gxmin = Infinity, gymin = Infinity, gxmax = -Infinity, gymax = -Infinity;
+        const addGeomPoint = (px, py) => {
+          gxmin = Math.min(gxmin, px); gxmax = Math.max(gxmax, px);
+          gymin = Math.min(gymin, py); gymax = Math.max(gymax, py);
+        };
+        const addPathGeom = d => {
+          for (const m of d.matchAll(/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/g)) {
+            addGeomPoint(Number(m[1]), Number(m[2]));
           }
+        };
+        const addCircleGeom = (cx, cy, r) => {
+          addGeomPoint(cx - r, cy - r); addGeomPoint(cx + r, cy + r);
+        };
+        const addMarkupGeom = markup => {
+          for (const m of markup.matchAll(/<path\b[^>]*\bd="([^"]*)"/g)) addPathGeom(m[1]);
+          for (const m of markup.matchAll(/<circle\b[^>]*>/g)) {
+            const tag = m[0];
+            const cx = (/\bcx="([^"]*)"/.exec(tag) || [])[1];
+            const cy = (/\bcy="([^"]*)"/.exec(tag) || [])[1];
+            const r = (/\br="([^"]*)"/.exec(tag) || [])[1];
+            if (cx !== undefined && cy !== undefined && r !== undefined) addCircleGeom(Number(cx), Number(cy), Number(r));
+          }
+        };
+        for (const seg of definition.segments) {
+          if (typeof seg.path === 'string') addPathGeom(seg.path);
+          else if (Array.isArray(seg.circle)) addCircleGeom(...seg.circle);
         }
-        const hasGlyphBox = Number.isFinite(glyphX1);
-        const labelEx1 = 'circle' in options ? Math.min(hasGlyphBox ? glyphX1 : ex1, 0) : (hasGlyphBox ? glyphX1 : ex1);
-        const labelEx2 = 'circle' in options ? Math.max(hasGlyphBox ? glyphX2 : ex2, 1.1 * 36) : (hasGlyphBox ? glyphX2 : ex2);
-        const labelEy1 = hasGlyphBox ? glyphY1 : ey1;
-        const labelEy2 = hasGlyphBox ? glyphY2 : ey2;
-        const screenCorners = [[labelEx1, labelEy1], [labelEx1, labelEy2], [labelEx2, labelEy1], [labelEx2, labelEy2]].map(corner => transform(corner[0], corner[1]));
-        const screenX1 = Math.min(...screenCorners.map(c => c[0])), screenX2 = Math.max(...screenCorners.map(c => c[0]));
-        const screenY1 = Math.min(...screenCorners.map(c => c[1])), screenY2 = Math.max(...screenCorners.map(c => c[1]));
+        if (definition.hemt) addMarkupGeom(hemtSeg);
+        else {
+          if (circleSeg) addMarkupGeom(circleSeg);
+          if (diodeSeg) addMarkupGeom(diodeSeg);
+        }
+        // Segment.get_bbox() expands the y bounds by arrowwidth for segments
+        // with an arrow. Only the BJT emitter arrows extend the overall box
+        // (by 0.2 drawing units past the collector/emitter tip in this
+        // framework); the other arrows stay inside the glyph bounds.
+        const bjtArrowSide = {
+          BjtNpn: 'bottom', BjtPnp: 'top', BjtPnp2c: 'top',
+          NpnSchottky: 'bottom', PnpSchottky: 'top',
+          IgbtN: 'bottom', IgbtP: 'top', NpnPhoto: 'bottom', PnpPhoto: 'top'
+        }[type];
+        if (bjtArrowSide === 'bottom') gymax = Math.max(gymax, 25.68);
+        else if (bjtArrowSide === 'top') gymin = Math.min(gymin, -25.68);
+        const rawBBox = { xmin: gxmin / 36, xmax: gxmax / 36, ymin: -gymax / 36, ymax: -gymin / 36 };
+        const hasCenterAnchor = Array.isArray(definition.anchors.center);
+        const reverseAxisPx = hasCenterAnchor ? definition.anchors.center[0] : (gxmin + gxmax) / 2;
+        const localBBox = reflectBBox(rawBBox, options, hasCenterAnchor ? reverseAxisPx / 36 : null);
+        // Element._flipreverse() transforms self.anchors before _place_label.
+        const postAnchors = Object.create(null);
+        for (const [anchorKey, [ax0, ay0]] of Object.entries(definition.anchors)) {
+          const qx = 'reverse' in options ? 2 * reverseAxisPx - ax0 : ax0;
+          const qy = 'flip' in options ? -ay0 : ay0;
+          postAnchors[anchorKey] = [qx / 36, -qy / 36];
+        }
+        const thetaDeg = typeof direction === 'number' ? direction
+          : ({ right: 0, up: 90, left: 180, down: 270 }[direction] ?? 0);
         // Schemdraw's transistor classes set `lblloc`: BJT/MOSFET families use
         // the right side, JFET/FET families the left, 2-terminal variants the
         // bottom.
@@ -5882,48 +6151,99 @@
         const transistorDefaultLoc = rightDefault ? 'right' : leftDefault ? 'left' : 'bottom';
         for (const label of labels) {
           if (label.items) throw new Error(`${type} does not support list labels.`);
-          // `ofst` moves the label away from the bbox edge (default lblofst 0.1).
-          const labelOffset = () => {
-            if (label.ofst == null) return 3.6;
-            if (Array.isArray(label.ofst)) throw new Error(`${type} label ofst must be a number.`);
-            if (!Number.isFinite(label.ofst)) throw new Error(`${type} label ofst must be a finite number.`);
-            return label.ofst * 36;
-          };
-          const locI = label.loc || transistorDefaultLoc;
-          const loc = locI;
-          let lx, ly, anchor = 'middle', baseline = 'central', screenPlaced = false;
-          if (loc !== 'xy' && Object.prototype.hasOwnProperty.call(labelPoints, loc)) {
-            [lx, ly] = labelPoints[loc];
-            if (type === 'BjtNpn' || type === 'BjtPnp') {
-              if (loc === 'base') { lx -= 7; ly -= 3; anchor = 'end'; }
-              else if (loc === 'collector') { lx += 4; ly -= 3; anchor = 'start'; }
-              else if (loc === 'emitter') { lx += 4; ly += 3; anchor = 'start'; }
-              else { ly -= 19; baseline = 'ideographic'; }
-            } else if (type === 'BjtPnp2c' && loc === 'C2') {
-              lx += 7; anchor = 'start';
-            } else {
-              const [cx0, cy0] = labelPoints.center || [0, 0];
-              const vx = lx - cx0, vy = ly - cy0, len = Math.hypot(vx, vy) || 1;
-              lx += vx / len * 7; ly += vy / len * 7;
+          // Port of Element._place_label/_position_label/_align_label. The
+          // label copy gets hints, flip/reverse, default location and offset,
+          // then alignment and placement in post-flip local coordinates.
+          let lhalign = label.halign == null ? null : label.halign;
+          let lvalign = label.valign == null ? null : label.valign;
+          let lofst = label.ofst == null ? null
+            : (Array.isArray(label.ofst) ? [label.ofst[0], label.ofst[1]] : label.ofst);
+          if (type === 'BjtPnp2c' && label.loc === 'C2') {
+            if (lofst == null) lofst = [0.1, 0];
+            if (!lhalign) lhalign = 'left';
+          }
+          if ('flip' in options) {
+            if (lvalign != null) lvalign = ({ top: 'bottom', bottom: 'top' })[lvalign] ?? null;
+            if (Array.isArray(lofst)) lofst = [lofst[0], -lofst[1]];
+          }
+          if ('reverse' in options) {
+            if (lhalign != null) lhalign = ({ left: 'right', right: 'left' })[lhalign] ?? null;
+            if (Array.isArray(lofst)) lofst = [-lofst[0], lofst[1]];
+          }
+          if (lofst == null) lofst = 0.1;
+          let labelRotate;
+          if (label.rotate == null || label.rotate === false) labelRotate = 0;
+          else if (label.rotate === true) {
+            labelRotate = ((thetaDeg % 360) + 360) % 360;
+            if (labelRotate > 90 && labelRotate < 270) labelRotate -= 180;
+          } else labelRotate = ((Number(label.rotate) % 360) + 360) % 360;
+          let loc = label.loc == null ? transistorDefaultLoc : label.loc;
+          loc = { bot: 'bottom', B: 'bottom', lft: 'left', L: 'left', rgt: 'right', R: 'right', T: 'top' }[loc] || loc;
+          const thetaMod = ((thetaDeg % 360) + 360) % 360;
+          if (thetaMod > 90 && thetaMod <= 270) {
+            loc = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' }[loc] || loc;
+          }
+          let newofst = Array.isArray(lofst) ? [lofst[0], lofst[1]] : [lofst, lofst];
+          let halign, valign;
+          const onAnchor = loc !== 'xy' && Object.prototype.hasOwnProperty.call(postAnchors, loc);
+          if (loc === 'center') {
+            halign = 'center'; valign = 'center';
+          } else if (onAnchor) {
+            const [ax, ay] = postAnchors[loc];
+            const near = (a, b) => Math.abs(a - b) <= 0.15 + 1e-9 * Math.max(Math.abs(a), Math.abs(b));
+            halign = near(ax, localBBox.xmin) ? 'right' : near(ax, localBBox.xmax) ? 'left' : 'center';
+            valign = near(ay, localBBox.ymin) ? 'top' : near(ay, localBBox.ymax) ? 'bottom' : 'center';
+            if (!Array.isArray(lofst)) {
+              const p = lofst;
+              newofst = ({
+                'center-bottom': [0, p], 'right-bottom': [-p, p], 'right-center': [-p, 0],
+                'right-top': [-p, -p], 'center-top': [0, -p], 'left-top': [p, -p],
+                'left-center': [p, 0], 'left-bottom': [p, p]
+              }[`${halign}-${valign}`]) || [0, p];
             }
-          } else if (loc === 'top') { lx = (screenX1 + screenX2) / 2; ly = screenY1 - labelOffset(); baseline = 'ideographic'; screenPlaced = true; }
-          else if (loc === 'bot' || loc === 'bottom') { lx = (screenX1 + screenX2) / 2; ly = screenY2 + labelOffset(); baseline = 'hanging'; screenPlaced = true; }
-          else if (loc === 'left') { lx = screenX1 - labelOffset(); ly = (screenY1 + screenY2) / 2; anchor = 'end'; screenPlaced = true; }
-          else if (loc === 'right') { lx = screenX2 + labelOffset(); ly = (screenY1 + screenY2) / 2; anchor = 'start'; screenPlaced = true; }
-          else throw new Error(`Unsupported ${type} label loc: ${loc}`);
-          const [tx, ty] = screenPlaced ? [lx, ly] : transform(lx, ly);
-          // Multi-line labels follow Schemdraw's text_tosvg layout: y is the
-          // anchor minus (lines+1)/2·size and every tspan advances by `size`.
+          } else {
+            let th = thetaDeg - labelRotate + ({ left: 90, bottom: 180, right: 270 }[loc] || 0);
+            th = ((th % 360) + 360) % 360;
+            [halign, valign] = LABEL_ROTALIGN[Math.round(th / 360 * 8) % 8];
+            if (!Array.isArray(lofst)) {
+              const p = lofst;
+              newofst = loc === 'bottom' ? [0, -p] : loc === 'left' ? [-p, 0]
+                : loc === 'right' ? [p, 0] : [0, p];
+            }
+          }
+          if (lhalign != null) halign = lhalign;
+          if (lvalign != null) valign = lvalign;
+          let ax, ay;
+          if (loc && Object.prototype.hasOwnProperty.call(postAnchors, loc)) {
+            [ax, ay] = postAnchors[loc];
+          } else if (loc === 'top') { ax = (localBBox.xmin + localBBox.xmax) / 2; ay = localBBox.ymax; }
+          else if (loc === 'bottom') { ax = (localBBox.xmin + localBBox.xmax) / 2; ay = localBBox.ymin; }
+          else if (loc === 'left') { ax = localBBox.xmin; ay = (localBBox.ymin + localBBox.ymax) / 2; }
+          else if (loc === 'right') { ax = localBBox.xmax; ay = (localBBox.ymin + localBBox.ymax) / 2; }
+          else if (loc === 'center') { ax = (localBBox.xmin + localBBox.xmax) / 2; ay = (localBBox.ymin + localBBox.ymax) / 2; }
+          else throw new Error(`Unsupported ${type} label loc: ${label.loc}`);
+          const lxu = ax + newofst[0], lyu = ay + newofst[1];
+          const qx = lxu * 36, qy = -lyu * 36;
+          // transform() expects raw (pre-flip) local coordinates; undo the
+          // flip/reverse reflection the label coordinates were computed in.
+          const rawX = 'reverse' in options ? 2 * reverseAxisPx - qx : qx;
+          const rawY = 'flip' in options ? -qy : qy;
+          const [tx, ty] = transform(rawX, rawY);
+          // Multi-line labels follow Schemdraw's text_tosvg layout.
+          const size = label.fontsize === undefined ? labelSize : label.fontsize;
           const lines = String(label.text).split('\n');
-          const valign = baseline === ' dominant-baseline="hanging"' ? 'top'
-            : baseline === ' dominant-baseline="central"' ? 'center' : 'bottom';
-          const yAttr = valign === 'center' ? ty - (lines.length + 1) / 2 * labelSize
-            : valign === 'top' ? ty - labelSize
-              : ty - lines.length * labelSize;
-          const spans = lines.map(line => `<tspan x="${tx}" dy="${labelSize}">${labelContent(line)}</tspan>`).join('');
+          const anchorText = TEXT_ANCHOR[halign] || 'start';
+          const baseline = TEXT_BASELINE[valign] || 'alphabetic';
+          const yAttr = valign === 'center' ? ty - (lines.length + 1) / 2 * size
+            : valign === 'top' ? ty - size
+              : ty - lines.length * size;
+          const spans = lines.map(line => `<tspan x="${tx}" dy="${size}">${labelContent(line)}</tspan>`).join('');
+          const rotateAttr = labelRotate ? ` transform="rotate(${-labelRotate} ${tx} ${ty})"` : '';
           const width = Math.max(12, Math.max(...lines.map(line => Array.from(line).length)) * 10);
-          bounds(tx - (anchor === 'start' ? 0 : anchor === 'end' ? width : width / 2), yAttr - labelSize, tx + (anchor === 'end' ? 0 : anchor === 'start' ? width : width / 2), yAttr + (lines.length + 1) * labelSize);
-          elements.push(`<text x="${tx}" y="${yAttr}" text-anchor="${anchor}" dominant-baseline="${baseline}"${textFill} font-family="sans-serif" font-size="${labelSize}">${spans}</text>`);
+          bounds(tx - (anchorText === 'start' ? 0 : anchorText === 'end' ? width : width / 2), yAttr - size,
+            tx + (anchorText === 'end' ? 0 : anchorText === 'start' ? width : width / 2),
+            yAttr + (lines.length + 1) * size);
+          elements.push(`<text x="${tx}" y="${yAttr}" text-anchor="${anchorText}" dominant-baseline="${baseline}"${rotateAttr}${label.color ? ` fill="${label.color}"` : textFill} font-family="sans-serif" font-size="${size}">${spans}</text>`);
         }
         if (name) rememberElement(name, anchors, { type, dir: [dx, dy], reversed: 'reverse' in options });
         [x, y] = anchors[drop];
@@ -7409,7 +7729,7 @@
           // Second collector: a short diagonal from the C2 tap to the base bar.
           glyph += `<path d="M ${a + 9},0 L ${a + 21.6},${barY}" ${stroke}/>`;
         }
-        if ('circle' in options) {
+        if (circle) {
           // Bjt2 appends SegmentCircle((bjt_width/2, bjt_r/2), bjt_r).
           glyph += `<circle cx="${c}" cy="${-9.9 * sy}" r="19.8" fill="none" stroke="${color}" stroke-width="2"/>`;
         }
@@ -7866,10 +8186,115 @@
         } else elements.push(`<circle cx="${px}" cy="${py}" r="${dotRadius}" fill="${color}" stroke="${color}" stroke-width="2"/>`);
       }
       for (const label of labels) {
+        if (label.items && ['BjtNpn2', 'BjtPnp2', 'BjtPnp2c2', 'NMos2', 'PMos2', 'NFet2', 'PFet2', 'JFetN2', 'JFetP2',
+          'CurrentMirror', 'VoltageMirror'].includes(type)) {
+          // Element._place_label() list branch: label hints, flip/reverse,
+          // default loc/ofst, then _position_label/_align_label decide the
+          // per-item alignment, offset and rotation.  Items are spread along
+          // one bbox edge (top/bottom/center: along x, left/right: along y);
+          // the Element2Term bbox is x=0..length (extended leads) and the
+          // glyph's y extents in drawing units.
+          const [abovePx, belowPx] = sideExtent(type, options);
+          const dotPad = ('dot' in options || 'idot' in options) ? 2.7 : 0;
+          const above = Math.max(abovePx, dotPad);
+          const below = Math.max(belowPx, dotPad);
+          const dotR = 2.7;
+          const bx1 = ('idot' in options ? -dotR : 0);
+          const bx2 = length + ('dot' in options ? dotR : 0);
+          const thetaDeg = arbitraryAngle ? direction
+            : ({ right: 0, up: 90, left: 180, down: 270 })[direction];
+          // Flip/reverse reflect the explicit alignment hints exactly as
+          // Element._place_label() does (non-mirrored values become None).
+          let lhalign = label.halign == null ? null : label.halign;
+          let lvalign = label.valign == null ? null : label.valign;
+          let lofst = label.ofst == null ? null
+            : (Array.isArray(label.ofst) ? [label.ofst[0], label.ofst[1]] : label.ofst);
+          if ('flip' in options) {
+            if (lvalign) lvalign = ({ top: 'bottom', bottom: 'top' })[lvalign] || null;
+            if (Array.isArray(lofst)) lofst = [lofst[0], -lofst[1]];
+          }
+          if ('reverse' in options) {
+            if (lhalign) lhalign = ({ left: 'right', right: 'left' })[lhalign] || null;
+            if (Array.isArray(lofst)) lofst = [-lofst[0], lofst[1]];
+          }
+          if (lofst == null) lofst = 0.1;
+          // Element._position_label().
+          let labelRotate;
+          if (label.rotate == null || label.rotate === false) labelRotate = 0;
+          else if (label.rotate === true) {
+            labelRotate = ((thetaDeg % 360) + 360) % 360;
+            if (labelRotate > 90 && labelRotate < 270) labelRotate -= 180;
+          } else labelRotate = ((Number(label.rotate) % 360) + 360) % 360;
+          const mirrorDefaultsTop = type === 'CurrentMirror' || type === 'VoltageMirror';
+          let listLoc = label.loc == null ? (mirrorDefaultsTop ? 'top' : 'bottom') : label.loc;
+          listLoc = { bot: 'bottom', B: 'bottom', lft: 'left', L: 'left', rgt: 'right', R: 'right', T: 'top' }[listLoc] || listLoc;
+          const thetaMod = ((thetaDeg % 360) + 360) % 360;
+          if (thetaMod > 90 && thetaMod <= 270) {
+            listLoc = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' }[listLoc] || listLoc;
+          }
+          // Element._align_label().
+          let newofst = Array.isArray(lofst) ? [lofst[0], lofst[1]] : [lofst, lofst];
+          let halign, valign;
+          if (listLoc === 'center') {
+            halign = 'center'; valign = 'center';
+          } else if (['top', 'bottom', 'left', 'right'].includes(listLoc)) {
+            const th = ((thetaDeg - labelRotate
+              + (listLoc === 'left' ? 90 : listLoc === 'bottom' ? 180 : listLoc === 'right' ? 270 : 0)) % 360 + 360) % 360;
+            [halign, valign] = LABEL_ROTALIGN[Math.round(th / 45) % 8];
+            if (!Array.isArray(lofst)) {
+              const p = lofst;
+              newofst = listLoc === 'bottom' ? [0, -p] : listLoc === 'left' ? [-p, 0]
+                : listLoc === 'right' ? [p, 0] : [0, p];
+            }
+          } else {
+            throw new Error(`Unsupported ${type} list label loc: ${label.loc}`);
+          }
+          if (lhalign != null) halign = lhalign;
+          if (lvalign != null) valign = lvalign;
+          // Element._place_label() adjusts top/bottom offsets for a shifted
+          // two-terminal element (params['_shift_magnitude']).
+          if (shiftOffset && (listLoc === 'top' || listLoc === 'bottom')) {
+            newofst = [newofst[0] + shiftOffset / 36, newofst[1]];
+          }
+          const anchor = TEXT_ANCHOR[halign] || 'start';
+          const baseline = TEXT_BASELINE[valign] || 'alphabetic';
+          const size = label.fontsize === undefined ? labelSize : label.fontsize;
+          const items = label.items;
+          const n = items.length;
+          const rotateAttrFor = (wx, wy) => labelRotate ? ` transform="rotate(${-labelRotate} ${wx} ${wy})"` : '';
+          items.forEach((text, i) => {
+            let px, py;
+            if (listLoc === 'top') {
+              px = bx1 + (bx2 - bx1) / (n + 1) * (i + 1); py = above;
+            } else if (listLoc === 'bottom') {
+              px = bx1 + (bx2 - bx1) / (n + 1) * (i + 1); py = -below;
+            } else if (listLoc === 'center') {
+              px = bx1 + (bx2 - bx1) / (n + 1) * (i + 1); py = 0;
+            } else {
+              px = listLoc === 'left' ? bx1 : bx2;
+              py = -below + (above + below) / (n + 1) * (i + 1);
+            }
+            const localX = px + newofst[0] * 36, localY = -(py + newofst[1] * 36);
+            const wx = x + dx * localX - dy * localY;
+            const wy = y + dy * localX + dx * localY;
+            const lines = String(text).split('\n');
+            const yAttr = valign === 'center' ? wy - (lines.length + 1) / 2 * size
+              : valign === 'top' ? wy - size
+                : wy - lines.length * size;
+            const spans = lines.map(line => `<tspan x="${wx}" dy="${size}">${labelContent(line)}</tspan>`).join('');
+            const rotateAttr = rotateAttrFor(wx, wy);
+            const visible = text.startsWith('$') && text.endsWith('$') ? text.replace(/[$_{}]/g, '') : text;
+            const width = Math.max(12, Array.from(visible).length * size * 0.71);
+            bounds(wx - width, yAttr - size, wx + width, yAttr + (lines.length + 1) * size);
+            elements.push(`<text x="${wx}" y="${yAttr}" text-anchor="${anchor}" dominant-baseline="${baseline}"${rotateAttr}${label.color ? ` fill="${label.color}"` : textFill} font-family="sans-serif" font-size="${size}">${spans}</text>`);
+          });
+          continue;
+        }
         if (label.items) {
-          // Schemdraw's _place_label list branch: items are spread evenly along
-          // one bbox edge (top/bottom: along x, left/right: along y, center:
-          // along x at the middle). Alignment comes from _align_label.
+          // Schemdraw's _place_label list branch for the other elements: items
+          // are spread evenly along one bbox edge (top/bottom: along x,
+          // left/right: along y, center: along x at the middle). Alignment
+          // comes from _align_label.
           const extents = sideExtent(type, options);
           // dot()/idot() add a filled circle (Schemdraw's dotradius, 0.075
           // unit) to the bbox; it only widens elements thinner than the dot.
@@ -7934,6 +8359,133 @@
             bounds(wx - width, yAttr - size, wx + width, yAttr + (lines.length + 1) * size);
             elements.push(`<text x="${wx}" y="${yAttr}" text-anchor="${anchor}" dominant-baseline="${baseline}"${label.color ? ` fill="${label.color}"` : textFill} font-family="sans-serif" font-size="${size}">${spans}</text>`);
           });
+          continue;
+        }
+        if (!label.items && ['BjtNpn2', 'BjtPnp2', 'BjtPnp2c2', 'NMos2', 'PMos2', 'NFet2', 'PFet2', 'JFetN2', 'JFetP2',
+          'CurrentMirror', 'VoltageMirror'].includes(type)) {
+          // Element2Term subclasses place labels with Element._place_label()
+          // after the leads are extended: the bbox spans x=0..length and the
+          // glyph's y extents (drawing units, y up), and the anchors come from
+          // Element2Term._place_anchors() / the float()/reverse() reflection.
+          const [abovePx, belowPx] = sideExtent(type, options);
+          const dotPad = ('dot' in options || 'idot' in options) ? 2.7 : 0;
+          const above = Math.max(abovePx, dotPad) / 36;
+          const below = Math.max(belowPx, dotPad) / 36;
+          const dotR = 2.7;
+          const bx1 = ('idot' in options ? -dotR : 0) / 36;
+          const bx2 = (length + ('dot' in options ? dotR : 0)) / 36;
+          const localBBox = { xmin: bx1, xmax: bx2, ymin: -below, ymax: above };
+          const localAnchors = twoTerminalLocalAnchors(type, length, shiftOffset, sy, options, { bulk });
+          const anchorUnits = Object.create(null);
+          for (const [key, [px, py]] of Object.entries(localAnchors)) anchorUnits[key] = [px / 36, -py / 36];
+          // istart/iend are the unextended body ends (Element2Term._place).
+          const bodyW = ['BjtNpn2', 'BjtPnp2', 'BjtPnp2c2'].includes(type) ? 39.6
+            : ['NMos2', 'PMos2'].includes(type) ? 60
+              : ['NFet2', 'PFet2'].includes(type) ? 54
+                : ['JFetN2', 'JFetP2'].includes(type) ? 48 : 36;
+          const bodyC = length / 2 + shiftOffset;
+          anchorUnits.istart = [(bodyC - bodyW / 2) / 36, 0];
+          anchorUnits.iend = [(bodyC + bodyW / 2) / 36, 0];
+          // Element._place_label(): label hints first, then flip/reverse.
+          let lhalign = label.halign == null ? null : label.halign;
+          let lvalign = label.valign == null ? null : label.valign;
+          let lofst = label.ofst == null ? null
+            : (Array.isArray(label.ofst) ? [label.ofst[0], label.ofst[1]] : label.ofst);
+          if (type === 'BjtPnp2c2' && label.loc === 'C2') {
+            if (lofst == null) lofst = [0, -0.1];
+            if (!lhalign) lhalign = 'center';
+            if (!lvalign) lvalign = 'top';
+          }
+          if ('flip' in options) {
+            if (lvalign != null) lvalign = ({ top: 'bottom', bottom: 'top' })[lvalign] ?? null;
+            if (Array.isArray(lofst)) lofst = [lofst[0], -lofst[1]];
+          }
+          if ('reverse' in options) {
+            if (lhalign != null) lhalign = ({ left: 'right', right: 'left' })[lhalign] ?? null;
+            if (Array.isArray(lofst)) lofst = [-lofst[0], lofst[1]];
+          }
+          if (lofst == null) lofst = 0.1;
+          // Element._position_label().
+          const thetaDeg = arbitraryAngle ? direction
+            : ({ right: 0, up: 90, left: 180, down: 270 })[direction];
+          let labelRotate;
+          if (label.rotate == null || label.rotate === false) labelRotate = 0;
+          else if (label.rotate === true) {
+            labelRotate = ((thetaDeg % 360) + 360) % 360;
+            if (labelRotate > 90 && labelRotate < 270) labelRotate -= 180;
+          } else labelRotate = ((Number(label.rotate) % 360) + 360) % 360;
+          let lLoc = label.loc == null
+            ? (type === 'CurrentMirror' || type === 'VoltageMirror' ? 'top' : 'bottom')
+            : label.loc;
+          lLoc = { bot: 'bottom', B: 'bottom', lft: 'left', L: 'left', rgt: 'right', R: 'right', T: 'top' }[lLoc] || lLoc;
+          const thetaMod = ((thetaDeg % 360) + 360) % 360;
+          if (thetaMod > 90 && thetaMod <= 270) {
+            lLoc = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' }[lLoc] || lLoc;
+          }
+          // Element._align_label().
+          let newofst = Array.isArray(lofst) ? [lofst[0], lofst[1]] : [lofst, lofst];
+          let halign, valign, ax, ay;
+          const isAnchor = Object.prototype.hasOwnProperty.call(anchorUnits, lLoc);
+          if (lLoc === 'center') {
+            halign = 'center'; valign = 'center';
+          } else if (isAnchor) {
+            const [ux, uy] = anchorUnits[lLoc];
+            const near = (a, b) => Math.abs(a - b) <= 0.15 + 1e-9 * Math.max(Math.abs(a), Math.abs(b));
+            halign = near(ux, localBBox.xmin) ? 'right' : near(ux, localBBox.xmax) ? 'left' : 'center';
+            valign = near(uy, localBBox.ymin) ? 'top' : near(uy, localBBox.ymax) ? 'bottom' : 'center';
+            if (!Array.isArray(lofst)) {
+              const p = lofst;
+              newofst = ({
+                'center-bottom': [0, p], 'right-bottom': [-p, p], 'right-center': [-p, 0],
+                'right-top': [-p, -p], 'center-top': [0, -p], 'left-top': [p, -p],
+                'left-center': [p, 0], 'left-bottom': [p, p]
+              }[`${halign}-${valign}`]) || [0, p];
+            }
+          } else if (['top', 'bottom', 'left', 'right'].includes(lLoc)) {
+            if (lLoc === 'top') { ax = (localBBox.xmin + localBBox.xmax) / 2; ay = localBBox.ymax; }
+            else if (lLoc === 'bottom') { ax = (localBBox.xmin + localBBox.xmax) / 2; ay = localBBox.ymin; }
+            else if (lLoc === 'left') { ax = localBBox.xmin; ay = (localBBox.ymin + localBBox.ymax) / 2; }
+            else { ax = localBBox.xmax; ay = (localBBox.ymin + localBBox.ymax) / 2; }
+            let th = thetaDeg - labelRotate
+              + (lLoc === 'left' ? 90 : lLoc === 'bottom' ? 180 : lLoc === 'right' ? 270 : 0);
+            th = ((th % 360) + 360) % 360;
+            [halign, valign] = LABEL_ROTALIGN[Math.round(th / 45) % 8];
+            if (!Array.isArray(lofst)) {
+              const p = lofst;
+              newofst = lLoc === 'bottom' ? [0, -p] : lLoc === 'left' ? [-p, 0]
+                : lLoc === 'right' ? [p, 0] : [0, p];
+            }
+          } else {
+            throw new Error(`Unsupported ${type} label loc: ${label.loc}`);
+          }
+          if (lhalign != null) halign = lhalign;
+          if (lvalign != null) valign = lvalign;
+          // Element._place_label() adjusts top/bottom offsets for a shifted
+          // two-terminal element (params['_shift_magnitude']).
+          if (shiftOffset && (lLoc === 'top' || lLoc === 'bottom')) {
+            newofst = [newofst[0] + shiftOffset / 36, newofst[1]];
+          }
+          // xy in Element._place_label(): anchors first (including `center`),
+          // then the bbox edges.
+          if (isAnchor) { [ax, ay] = anchorUnits[lLoc]; }
+          else if (lLoc === 'center') { ax = (localBBox.xmin + localBBox.xmax) / 2; ay = (localBBox.ymin + localBBox.ymax) / 2; }
+          const lxu = ax + newofst[0], lyu = ay + newofst[1];
+          const localX = lxu * 36, localY = -lyu * 36;
+          const wx = x + dx * localX - dy * localY;
+          const wy = y + dy * localX + dx * localY;
+          const size = label.fontsize === undefined ? labelSize : label.fontsize;
+          const lines = String(label.text).split('\n');
+          const anchor = TEXT_ANCHOR[halign] || 'start';
+          const baseline = TEXT_BASELINE[valign] || 'alphabetic';
+          const yAttr = valign === 'center' ? wy - (lines.length + 1) / 2 * size
+            : valign === 'top' ? wy - size
+              : wy - lines.length * size;
+          const spans = lines.map(line => `<tspan x="${wx}" dy="${size}">${labelContent(line)}</tspan>`).join('');
+          const rotateAttr = labelRotate ? ` transform="rotate(${-labelRotate} ${wx} ${wy})"` : '';
+          const width = Math.max(12, Math.max(...lines.map(line => Array.from(line).length)) * size * 0.71);
+          bounds(wx - (anchor === 'start' ? 0 : anchor === 'end' ? width : width / 2), yAttr - size,
+            wx + (anchor === 'end' ? 0 : anchor === 'start' ? width : width / 2), yAttr + (lines.length + 1) * size);
+          elements.push(`<text x="${wx}" y="${yAttr}" text-anchor="${anchor}" dominant-baseline="${baseline}"${rotateAttr}${label.color ? ` fill="${label.color}"` : textFill} font-family="sans-serif" font-size="${size}">${spans}</text>`);
           continue;
         }
         if (label.loc === 'istart' || label.loc === 'iend') {

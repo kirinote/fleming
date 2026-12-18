@@ -322,7 +322,7 @@ circuit {
     Line: right="d.unit*3" at="D.E" idot
   }
   Q2 {
-    BjtNpn: circle=True up anchor="collector" label="'Q2\n2n3055' loc=top"
+    BjtNpn: circle=True up anchor="collector" label="'Q2\n2n3055'"
   }
   Line: down="d.unit/2" at="Q2.base"
   Q2b {
@@ -330,7 +330,7 @@ circuit {
   }
   Line: left="d.unit/3"
   Q1 {
-    BjtNpn: circle=True up anchor="emitter" label="'Q1\n    2n3054' loc=top"
+    BjtNpn: circle=True up anchor="emitter" label="'Q1\n    2n3054'"
   }
   Line: at="Q1.collector" toy="top.center" dot
   Line: down="d.unit/2" at="Q1.base" dot
@@ -366,7 +366,7 @@ circuit {
 
 > schemdraw reuses `G` for both the Gap and the Ground, so the fleming version uses `ACIN` for the Gap and `GND` for the Ground.
 >
-> Two-line labels such as Q1 and Q2 are split into lines only when the text is wrapped in single quotes, as in `label="'...\n...' loc=top"`; `loc=top` centers the label above the transistor as in the original. Without the single quotes, `\n` is displayed literally.
+> Two-line labels such as Q1 and Q2 are split into lines only when the text is wrapped in single quotes, as in `label="'...\n...'"`. Without the single quotes, `\n` is displayed literally. The label has no `loc`, so it uses the BJT default (`lblloc='rgt'`); with the transistor turned `up`, that lands centered above the symbol exactly as in the schemdraw original. Specifying `loc=top` would instead align the label at the element's top edge (right-aligned after rotation), moving it off the schemdraw position.
 
 ### A-8. 5-transistor Operational Transconductance Amplifier (OTA)
 

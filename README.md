@@ -197,6 +197,7 @@ label="['–' '$v_o$' '+']"
 
 - The outer double quotes enclose the whole argument; the inner single quotes delimit the label text.
 - `loc` is the label position. Besides `top`, `bot`, `left`, `right`, and `center`, some components accept terminal names.
+- If `loc` is omitted, the label goes to the component's schemdraw default (`lblloc`): right for BJT and MOSFET families, left for JFET and FET families, and below for two-terminal-style transistors, for example. The default is an edge in the component's local coordinates and rotates with the component, so where it appears on screen depends on orientation (for example, with `BjtNpn` turned `up`, the default right side appears directly above the symbol, centered). If the schemdraw `label(...)` call does not specify `loc`, omit `loc` in fleming as well instead of adding `loc=top` and the like.
 - `ofst` is an offset from the component edge. Specify a number such as `ofst=1`, or a pair such as `ofst=(x y)`.
 - `halign` is `left`, `center`, or `right`; `valign` is `top`, `center`, or `bottom` (`bot` is also accepted).
 - `rotate=True` rotates the label with the component angle. `rotate=angle` specifies the angle directly.
@@ -415,95 +416,95 @@ Type names correspond to schemdraw class names and are case-sensitive. Any type 
 
 The following components accept, in addition to the extra arguments in the table, a direction (optionally with a length), `theta`, `length`, `at`, `to`, `tox`, `toy`, `endpoints`, `anchor`, `color`, `label`, `dot`, `idot`, `shift`, and `hold`. Some arguments apply only to a subset, especially wiring components such as `Wire` and `Line`, and components with their own restrictions. `scale`, `flip`, and `reverse` also vary by component.
 
-| Type | Extra arguments | Terminals / notes |
-|---|---|---|
-| `Resistor` | — | `start`, `end`, `center`. IEEE / US style |
-| `ResistorIEEE` | — | IEEE / US style |
-| `ResistorIEC` | — | IEC / European style (box) |
-| `ResistorVar` | — | Variable resistor (arrow) |
-| `ResistorVarIEC` | — | Variable resistor (IEC box) |
-| `ResistorVarIEEE` | — | Variable resistor (IEEE style) |
-| `RBox` | — | Box resistor |
-| `Thermistor` | — | Thermistor |
-| `Photoresistor` | — | Photoresistor (IEEE style) |
-| `PhotoresistorBox` | — | Photoresistor (IEC box) |
-| `PhotoresistorIEC` | — | Photoresistor (IEC box) |
-| `PhotoresistorIEEE` | — | Photoresistor (IEEE style) |
-| `Memristor` | — | Memristor |
-| `Memristor2` | — | Memristor (square-wave shape) |
-| `CPE` | — | Constant phase element |
-| `Nullator` | — | Nullator (ellipse) |
-| `Norator` | — | Norator (two touching circles) |
-| `Capacitor` | `polar=True` | Capacitor. `polar` shows the polarity mark (+) |
-| `Capacitor2` | `polar=True` | Curved-plate capacitor |
-| `CapacitorVar` | — | Variable capacitor |
-| `CapacitorTrim` | — | Trimmer capacitor |
-| `Inductor` | `core=True` | Inductor. `core` adds a core line |
-| `Inductor2` | `loops=count`, `core=count` | Cycloid inductor. `loops` is the loop count (default 4), `core` is the number of core lines (default 0) |
-| `Diode` | `fill=True`, `fill="color"` | Diode. `fill` fills the triangle |
-| `DiodeTunnel` | — | Tunnel diode |
-| `DiodeTVS` | — | TVS diode |
-| `DiodeShockley` | — | Shockley diode |
-| `Josephson` | `box=True` | Josephson junction. `box` draws a square around the X |
-| `Zener` | — | Zener diode |
-| `LED` | `fill=True`, `fill="color"` | Light-emitting diode |
-| `LED2` | — | LED with curved emission arrows |
-| `Photodiode` | — | Photodiode |
-| `Schottky` | — | Schottky diode |
-| `Varactor` | — | Varactor diode |
-| `Diac` | — | Diac |
-| `Fuse` | — | Fuse (IEEE style) |
-| `FuseIEC` | — | Fuse (IEC box) |
-| `FuseIEEE` | — | Fuse (IEEE box) |
-| `FuseUS` | — | Fuse (US style) |
-| `Lamp` | — | Lamp (filament) |
-| `Lamp2` | — | Lamp (circle with X) |
-| `Neon` | — | Neon lamp |
-| `Solar` | — | Solar cell |
-| `SparkGap` | — | Spark gap |
-| `Motor` | — | Motor |
-| `Crystal` | — | Crystal |
-| `Battery` | — | Battery. The longer plate is positive; by default it is on the start side |
-| `BatteryCell` | — | Single-cell battery |
-| `BatteryDouble` | — | Double-stack battery. The central `tap` terminal can be referenced |
-| `Source` | — | Generic source with no internal symbol |
-| `SourceV` | — | DC voltage source |
-| `SourceI` | — | DC current source |
-| `SourceSin` | — | Sinusoidal AC source |
-| `SourcePulse` | — | Pulse source |
-| `SourceSquare` | — | Square-wave source |
-| `SourceTriangle` | — | Triangle-wave source |
-| `SourceRamp` | — | Ramp source |
-| `SourceControlled` | — | Controlled source (diamond) |
-| `SourceControlledV` | — | Controlled voltage source |
-| `SourceControlledI` | — | Controlled current source |
-| `MeterV` | — | Voltmeter |
-| `MeterA` | — | Ammeter (A) |
-| `MeterI` | — | Ammeter (I) |
-| `MeterOhm` | — | Ohmmeter |
-| `MeterArrow` | — | Indicator meter. Has `istart` and `iend` terminals |
-| `CurrentMirror` | — | Current mirror. Has a `common` terminal |
-| `VoltageMirror` | — | Voltage mirror. Has a `common` terminal |
-| `Potentiometer` | `tap_length=length` | Potentiometer with tap. Has a `tap` terminal |
-| `PotentiometerIEC` | `tap_length=length` | Potentiometer (IEC box). Has a `tap` terminal |
-| `PotentiometerIEEE` | `tap_length=length` | Potentiometer (IEEE style). Has a `tap` terminal |
-| `Rshunt` | — | Shunt resistor. Has `v1` and `v2` terminals |
-| `SCR` | — | Thyristor. Has a `gate` terminal |
-| `Triac` | — | Triac. Has a `gate` terminal |
-| `Switch` | `contacts=True/False`, `nc=True/False`, `action="open"/"close"` | Switch |
-| `SwitchSpdt` | `contacts=True/False`, `action="open"/"close"` | SPDT switch. `a`, `b`, `c` terminals |
-| `SwitchDpst` | `contacts=True/False`, `link=True/False` | DPST switch. `p1`, `p2`, `t1`, `t2` terminals |
-| `SwitchDpdt` | `contacts=True/False`, `link=True/False` | DPDT switch. `p1`, `p2`, `t1`–`t4` terminals |
-| `SwitchReed` | — | Reed switch |
-| `Button` | `contacts=True/False`, `nc=True/False` | Push button |
-| `Breaker` | `dots=True/False` | Circuit breaker. `dots` controls the terminal circles at both ends |
-| `Line` | `arrow=arrow-type` | Wire. `->`, `<-`, `<->`, `\|->`, `\|-o`, `o-`, `-o`, `o-o` |
-| `Wire` | `shape`, `k`, `arrow`, `delta`, `dx`, `dy` | Wire with an explicit shape. `shape` is `-`, `\|-`, `-\|`, `c`, `n`, `N`, or `z` |
-| `BusLine` | `lw=width` | Bus line (thick). Default width is 4 |
-| `DataBusLine` | — | Bus line with a slash mark |
-| `Coax` | `radius`, `leadlen` | Coaxial cable. `length` can also be specified |
-| `Triax` | `leadlen`, `radiusinner`, `radiusouter`, `shieldofststart`, `shieldofstend` | Triaxial cable. `length` can also be specified |
-| `Gap` | — | Terminal-to-terminal gap |
+| Type                | Extra arguments                                                             | Terminals / notes                                                                                       |
+| ------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `Resistor`          | —                                                                           | `start`, `end`, `center`. IEEE / US style                                                               |
+| `ResistorIEEE`      | —                                                                           | IEEE / US style                                                                                         |
+| `ResistorIEC`       | —                                                                           | IEC / European style (box)                                                                              |
+| `ResistorVar`       | —                                                                           | Variable resistor (arrow)                                                                               |
+| `ResistorVarIEC`    | —                                                                           | Variable resistor (IEC box)                                                                             |
+| `ResistorVarIEEE`   | —                                                                           | Variable resistor (IEEE style)                                                                          |
+| `RBox`              | —                                                                           | Box resistor                                                                                            |
+| `Thermistor`        | —                                                                           | Thermistor                                                                                              |
+| `Photoresistor`     | —                                                                           | Photoresistor (IEEE style)                                                                              |
+| `PhotoresistorBox`  | —                                                                           | Photoresistor (IEC box)                                                                                 |
+| `PhotoresistorIEC`  | —                                                                           | Photoresistor (IEC box)                                                                                 |
+| `PhotoresistorIEEE` | —                                                                           | Photoresistor (IEEE style)                                                                              |
+| `Memristor`         | —                                                                           | Memristor                                                                                               |
+| `Memristor2`        | —                                                                           | Memristor (square-wave shape)                                                                           |
+| `CPE`               | —                                                                           | Constant phase element                                                                                  |
+| `Nullator`          | —                                                                           | Nullator (ellipse)                                                                                      |
+| `Norator`           | —                                                                           | Norator (two touching circles)                                                                          |
+| `Capacitor`         | `polar=True`                                                                | Capacitor. `polar` shows the polarity mark (+)                                                          |
+| `Capacitor2`        | `polar=True`                                                                | Curved-plate capacitor                                                                                  |
+| `CapacitorVar`      | —                                                                           | Variable capacitor                                                                                      |
+| `CapacitorTrim`     | —                                                                           | Trimmer capacitor                                                                                       |
+| `Inductor`          | `core=True`                                                                 | Inductor. `core` adds a core line                                                                       |
+| `Inductor2`         | `loops=count`, `core=count`                                                 | Cycloid inductor. `loops` is the loop count (default 4), `core` is the number of core lines (default 0) |
+| `Diode`             | `fill=True`, `fill="color"`                                                 | Diode. `fill` fills the triangle                                                                        |
+| `DiodeTunnel`       | —                                                                           | Tunnel diode                                                                                            |
+| `DiodeTVS`          | —                                                                           | TVS diode                                                                                               |
+| `DiodeShockley`     | —                                                                           | Shockley diode                                                                                          |
+| `Josephson`         | `box=True`                                                                  | Josephson junction. `box` draws a square around the X                                                   |
+| `Zener`             | —                                                                           | Zener diode                                                                                             |
+| `LED`               | `fill=True`, `fill="color"`                                                 | Light-emitting diode                                                                                    |
+| `LED2`              | —                                                                           | LED with curved emission arrows                                                                         |
+| `Photodiode`        | —                                                                           | Photodiode                                                                                              |
+| `Schottky`          | —                                                                           | Schottky diode                                                                                          |
+| `Varactor`          | —                                                                           | Varactor diode                                                                                          |
+| `Diac`              | —                                                                           | Diac                                                                                                    |
+| `Fuse`              | —                                                                           | Fuse (IEEE style)                                                                                       |
+| `FuseIEC`           | —                                                                           | Fuse (IEC box)                                                                                          |
+| `FuseIEEE`          | —                                                                           | Fuse (IEEE box)                                                                                         |
+| `FuseUS`            | —                                                                           | Fuse (US style)                                                                                         |
+| `Lamp`              | —                                                                           | Lamp (filament)                                                                                         |
+| `Lamp2`             | —                                                                           | Lamp (circle with X)                                                                                    |
+| `Neon`              | —                                                                           | Neon lamp                                                                                               |
+| `Solar`             | —                                                                           | Solar cell                                                                                              |
+| `SparkGap`          | —                                                                           | Spark gap                                                                                               |
+| `Motor`             | —                                                                           | Motor                                                                                                   |
+| `Crystal`           | —                                                                           | Crystal                                                                                                 |
+| `Battery`           | —                                                                           | Battery. The longer plate is positive; by default it is on the start side                               |
+| `BatteryCell`       | —                                                                           | Single-cell battery                                                                                     |
+| `BatteryDouble`     | —                                                                           | Double-stack battery. The central `tap` terminal can be referenced                                      |
+| `Source`            | —                                                                           | Generic source with no internal symbol                                                                  |
+| `SourceV`           | —                                                                           | DC voltage source                                                                                       |
+| `SourceI`           | —                                                                           | DC current source                                                                                       |
+| `SourceSin`         | —                                                                           | Sinusoidal AC source                                                                                    |
+| `SourcePulse`       | —                                                                           | Pulse source                                                                                            |
+| `SourceSquare`      | —                                                                           | Square-wave source                                                                                      |
+| `SourceTriangle`    | —                                                                           | Triangle-wave source                                                                                    |
+| `SourceRamp`        | —                                                                           | Ramp source                                                                                             |
+| `SourceControlled`  | —                                                                           | Controlled source (diamond)                                                                             |
+| `SourceControlledV` | —                                                                           | Controlled voltage source                                                                               |
+| `SourceControlledI` | —                                                                           | Controlled current source                                                                               |
+| `MeterV`            | —                                                                           | Voltmeter                                                                                               |
+| `MeterA`            | —                                                                           | Ammeter (A)                                                                                             |
+| `MeterI`            | —                                                                           | Ammeter (I)                                                                                             |
+| `MeterOhm`          | —                                                                           | Ohmmeter                                                                                                |
+| `MeterArrow`        | —                                                                           | Indicator meter. Has `istart` and `iend` terminals                                                      |
+| `CurrentMirror`     | —                                                                           | Current mirror. Has a `common` terminal                                                                 |
+| `VoltageMirror`     | —                                                                           | Voltage mirror. Has a `common` terminal                                                                 |
+| `Potentiometer`     | `tap_length=length`                                                         | Potentiometer with tap. Has a `tap` terminal                                                            |
+| `PotentiometerIEC`  | `tap_length=length`                                                         | Potentiometer (IEC box). Has a `tap` terminal                                                           |
+| `PotentiometerIEEE` | `tap_length=length`                                                         | Potentiometer (IEEE style). Has a `tap` terminal                                                        |
+| `Rshunt`            | —                                                                           | Shunt resistor. Has `v1` and `v2` terminals                                                             |
+| `SCR`               | —                                                                           | Thyristor. Has a `gate` terminal                                                                        |
+| `Triac`             | —                                                                           | Triac. Has a `gate` terminal                                                                            |
+| `Switch`            | `contacts=True/False`, `nc=True/False`, `action="open"/"close"`             | Switch                                                                                                  |
+| `SwitchSpdt`        | `contacts=True/False`, `action="open"/"close"`                              | SPDT switch. `a`, `b`, `c` terminals                                                                    |
+| `SwitchDpst`        | `contacts=True/False`, `link=True/False`                                    | DPST switch. `p1`, `p2`, `t1`, `t2` terminals                                                           |
+| `SwitchDpdt`        | `contacts=True/False`, `link=True/False`                                    | DPDT switch. `p1`, `p2`, `t1`–`t4` terminals                                                            |
+| `SwitchReed`        | —                                                                           | Reed switch                                                                                             |
+| `Button`            | `contacts=True/False`, `nc=True/False`                                      | Push button                                                                                             |
+| `Breaker`           | `dots=True/False`                                                           | Circuit breaker. `dots` controls the terminal circles at both ends                                      |
+| `Line`              | `arrow=arrow-type`                                                          | Wire. `->`, `<-`, `<->`, `\|->`, `\|-o`, `o-`, `-o`, `o-o`                                              |
+| `Wire`              | `shape`, `k`, `arrow`, `delta`, `dx`, `dy`                                  | Wire with an explicit shape. `shape` is `-`, `\|-`, `-\|`, `c`, `n`, `N`, or `z`                        |
+| `BusLine`           | `lw=width`                                                                  | Bus line (thick). Default width is 4                                                                    |
+| `DataBusLine`       | —                                                                           | Bus line with a slash mark                                                                              |
+| `Coax`              | `radius`, `leadlen`                                                         | Coaxial cable. `length` can also be specified                                                           |
+| `Triax`             | `leadlen`, `radiusinner`, `radiusouter`, `shieldofststart`, `shieldofstend` | Triaxial cable. `length` can also be specified                                                          |
+| `Gap`               | —                                                                           | Terminal-to-terminal gap                                                                                |
 
 #### Flipping two-terminal components
 
@@ -519,7 +520,7 @@ The following components accept, in addition to the extra arguments in the table
 
 These are special components placed like two-terminal parts. In addition to `start`, `end`, and `center`, the terminals in the table can be referenced.
 
-Two-terminal-style BJTs, MOSFETs, and FETs accept `length`, `shift`, `theta`, `to`, `tox`, `toy`, `endpoints`, `color`, `dot`, `idot`, `hold`, `label`, `flip`, `reverse`, and `anchor`. `drop` is not supported (`SwitchSpdt2` also supports `anchor`).
+Two-terminal-style BJTs, MOSFETs, and FETs accept `length`, `shift`, `theta`, `to`, `tox`, `toy`, `endpoints`, `color`, `dot`, `idot`, `hold`, `label`, `flip`, `reverse`, and `anchor`. `drop` is not supported (`SwitchSpdt2` also supports `anchor`). When `loc` is omitted, the label is placed below.
 
 | Type | Extra arguments | Terminals / notes |
 |---|---|---|
@@ -536,7 +537,7 @@ Two-terminal-style BJTs, MOSFETs, and FETs accept `length`, `shift`, `theta`, `t
 
 ### 6.3 Transistors
 
-The following components accept direction, `theta`, `at`, `anchor`, `drop`, `color`, `label`, `flip`, `reverse`, and `hold`. Label `loc` can be a terminal name (`base`, `collector`, `emitter`, `drain`, `source`, `gate`, `center`, and so on) or `top`, `bot`, `left`, or `right`.
+The following components accept direction, `theta`, `at`, `anchor`, `drop`, `color`, `label`, `flip`, `reverse`, and `hold`. Label `loc` can be a terminal name (`base`, `collector`, `emitter`, `drain`, `source`, `gate`, `center`, and so on) or `top`, `bot`, `left`, or `right`. When `loc` is omitted, the default is right for BJT and MOSFET families (`Bjt`, `BjtNpn`, `BjtPnp`, `BjtPnp2c`, `NpnSchottky`, `PnpSchottky`, `IgbtN`, `IgbtP`, `NpnPhoto`, `PnpPhoto`, `NMos`, `PMos`) and left for JFET and FET families (`JFet`, `JFetN`, `JFetP`, `Hemt`, `NFet`, `PFet`, `AnalogNFet`, `AnalogPFet`, `AnalogBiasedFet`).
 
 | Type | Extra arguments | Terminals / notes |
 |---|---|---|
